@@ -3,8 +3,10 @@ import {
   GoogleAuthProvider,
   getAuth,
   onAuthStateChanged,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  type UserCredential,
 } from 'firebase/auth';
 import {
   doc,
@@ -88,6 +90,13 @@ void testConnection();
 export async function signInFirebaseWithGoogle(): Promise<void> {
   const provider = new GoogleAuthProvider();
   await signInWithPopup(auth, provider);
+}
+
+export async function signInFirebaseWithEmailPassword(
+  email: string,
+  password: string,
+): Promise<UserCredential> {
+  return signInWithEmailAndPassword(auth, email.trim(), password);
 }
 
 /**
