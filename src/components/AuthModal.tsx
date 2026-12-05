@@ -1,7 +1,14 @@
 import React, { useState } from 'react';
-import { Ban, Lock, LogIn, UserPlus, X } from 'lucide-react';
+import { Ban, CheckCircle2, Lock, LogIn, UserPlus, X } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
 import { useI18n } from '../lib/i18n';
+import {
+  fetchOrSyncSupabaseUserProfile,
+  formatSupabaseAuthError,
+  getSupabaseConfigError,
+  isSupabaseConfigured,
+  supabase,
+} from '../lib/supabase';
 import type { SupabaseAuthSession, User, UserBanInfo } from '../types';
 import { WHATSAPP_SUPPORT_URL, WhatsAppIcon } from './WhatsAppSupport';
 
@@ -36,11 +43,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   React.useEffect(() => {
     if (open) {
       setMode(initialMode);
       setError(null);
+      setInfoMessage(null);
     }
   }, [open, initialMode]);
 
@@ -49,47 +58,100 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setInfoMessage(null);
+
+    if (!isSupabaseConfigured) {
+      setError(
+        getSupabaseConfigError() ||
+          'Variáveis VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY não configuradas.',
+      );
+      return;
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const cleanName = name.trim();
+    const countryCode = isBrazil ? 'BR' : 'INTL';
+
     setLoading(true);
     try {
-      const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
-      let tz = '';
-      try {
-        tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-      } catch {
-        tz = '';
-      }
-      const lang = typeof navigator !== 'undefined' ? navigator.language || '' : '';
-      const payload =
-        mode === 'login'
-          ? { email, password }
-          : {
-              name,
-              email,
-              password,
-              countryCode: isBrazil ? 'BR' : 'INTL',
-              timezone: tz,
-              language: lang,
-              ...(inviteCode ? { inviteCode } : {}),
-            };
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = (await res.json()) as {
-        token?: string;
-        session?: SupabaseAuthSession;
-        user?: User;
-        error?: string;
-      };
-      if (!res.ok || !data.token || !data.user) {
-        setError(data.error || 'Não foi possível autenticar.');
+      if (mode === 'login') {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: normalizedEmail,
+          password,
+        });
+
+        if (error) {
+          console.error('[Supabase Auth] signInWithPassword error:', error);
+          setError(error.message || formatSupabaseAuthError(error));
+          return;
+        }
+
+        if (!data.session?.access_token || !data.user) {
+          setError('Sessão não retornada pelo Supabase Auth. Tente novamente.');
+          return;
+        }
+
+        const mappedUser = await fetchOrSyncSupabaseUserProfile(data.user, {
+          isRegister: false,
+          fallbackCountryCode: countryCode,
+        });
+
+        onSuccess(data.session.access_token, mappedUser, {
+          access_token: data.session.access_token,
+          refresh_token: data.session.refresh_token,
+          expires_at: data.session.expires_at,
+        });
+        onClose();
         return;
       }
-      onSuccess(data.token, data.user, data.session);
+
+      const { data, error } = await supabase.auth.signUp({
+        email: normalizedEmail,
+        password,
+        options: {
+          data: {
+            nome: cleanName,
+            name: cleanName,
+            country_code: countryCode,
+            ...(inviteCode ? { invite_code: inviteCode } : {}),
+          },
+        },
+      });
+
+      if (error) {
+        console.error('[Supabase Auth] signUp error:', error);
+        setError(error.message || formatSupabaseAuthError(error));
+        return;
+      }
+
+      if (!data.user) {
+        setError('Usuário não retornado pelo Supabase Auth.');
+        return;
+      }
+
+      if (!data.session?.access_token) {
+        setInfoMessage(
+          'Conta criada! Verifique seu e-mail para confirmar o cadastro e depois faça login.',
+        );
+        setMode('login');
+        return;
+      }
+
+      const mappedUser = await fetchOrSyncSupabaseUserProfile(data.user, {
+        isRegister: true,
+        fallbackName: cleanName,
+        fallbackCountryCode: countryCode,
+      });
+
+      onSuccess(data.session.access_token, mappedUser, {
+        access_token: data.session.access_token,
+        refresh_token: data.session.refresh_token,
+        expires_at: data.session.expires_at,
+      });
       onClose();
-    } catch {
-      setError('Erro de conexão com o servidor.');
+    } catch (err) {
+      console.error('[Supabase Auth] Unexpected error:', err);
+      setError(err instanceof Error ? err.message : formatSupabaseAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -246,8 +308,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           />
         </div>
 
+        {infoMessage && (
+          <div className="flex items-start gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+            <span>{infoMessage}</span>
+          </div>
+        )}
+
         {error && (
-          <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+          <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs break-words text-red-300">
             {error}
           </div>
         )}

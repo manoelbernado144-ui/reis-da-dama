@@ -46,7 +46,11 @@ import { CurrencyProvider, useCurrency } from './lib/currency';
 import { signOutFirebase, subscribeUserFirestoreBalance } from './lib/firebase';
 import { I18nProvider, formatGameNameByLang, useI18n } from './lib/i18n';
 import { SocialProvider, useSocial } from './lib/socialContext';
-import { useSupabaseClient } from './lib/supabase';
+import {
+  fetchOrSyncSupabaseUserProfile,
+  isSupabaseConfigured,
+  useSupabaseClient,
+} from './lib/supabase';
 import {
   STAKE_OPTIONS_CENTS,
   type OnlineGameType,
@@ -1317,7 +1321,9 @@ function AppContent() {
     () => initialStored?.session ?? null,
   );
   const [user, setUser] = useState<User | null>(() => initialStored?.user ?? null);
-  const [authChecking, setAuthChecking] = useState<boolean>(() => Boolean(initialStored?.token));
+  const [authChecking, setAuthChecking] = useState<boolean>(
+    () => Boolean(initialStored?.token) || isSupabaseConfigured,
+  );
   const [authValidated, setAuthValidated] = useState<boolean>(false);
 
   const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(getInitialInviteCode);
@@ -1479,83 +1485,29 @@ function AppContent() {
   }, [token, sbSession, user]);
 
   const refreshUser = useCallback(async () => {
-    if (!token) {
+    if (!isSupabaseConfigured || !liveSupabase) {
       setAuthValidated(false);
       setAuthChecking(false);
       return;
     }
     try {
-      const res = await fetch('/api/auth/me', {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: 'no-store',
-      });
-      if (res.status === 403) {
-        const errData = (await res.json()) as {
-          error?: string;
-          banned?: boolean;
-          ban?: UserBanInfo | null;
-        };
-        if (errData.banned) {
-          handleAccountBanned(errData.error, errData.ban);
-          return;
-        }
-      }
-      if (res.ok) {
-        const data = (await res.json()) as { user?: User };
-        if (data.user) {
-          setUser(data.user);
-          setAuthValidated(true);
-          setAuthChecking(false);
-          syncFromUser(data.user);
-          syncLanguageFromUser(data.user);
-          return;
-        }
-      }
+      let {
+        data: { session },
+      } = await liveSupabase.auth.getSession();
 
-      // If access token expired (401), try renewing via saved Supabase refresh_token
-      if (res.status === 401) {
+      // If no hydrated client session yet but a refresh token exists, renew directly via Supabase Auth
+      if (!session) {
         const stored = loadStoredPlayerSession();
         const refreshTok = sbSession?.refresh_token || stored?.session?.refresh_token;
         if (refreshTok) {
-          const refRes = await fetch('/api/auth/refresh', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ refresh_token: refreshTok }),
+          const { data: refData } = await liveSupabase.auth.refreshSession({
+            refresh_token: refreshTok,
           });
-          if (refRes.status === 403) {
-            const errData = (await refRes.json()) as {
-              error?: string;
-              banned?: boolean;
-              ban?: UserBanInfo | null;
-            };
-            if (errData.banned) {
-              handleAccountBanned(errData.error, errData.ban);
-              return;
-            }
-          }
-          if (refRes.ok) {
-            const refData = (await refRes.json()) as {
-              token?: string;
-              session?: SupabaseAuthSession;
-              user?: User;
-            };
-            if (refData.token && refData.user) {
-              setToken(refData.token);
-              setSbSession(refData.session ?? null);
-              setUser(refData.user);
-              setAuthValidated(true);
-              setAuthChecking(false);
-              saveStoredPlayerSession({
-                token: refData.token,
-                session: refData.session,
-                user: refData.user,
-              });
-              syncFromUser(refData.user);
-              syncLanguageFromUser(refData.user);
-              return;
-            }
-          }
+          session = refData.session ?? null;
         }
+      }
+
+      if (!session?.access_token) {
         clearStoredPlayerSession();
         setToken(null);
         setSbSession(null);
@@ -1565,35 +1517,68 @@ function AppContent() {
         return;
       }
 
-      // Any other non-OK response on initial validation blocks access until login
-      setAuthChecking((checking) => {
-        if (checking) {
-          clearStoredPlayerSession();
-          setToken(null);
-          setSbSession(null);
-          setUser(null);
-          setAuthValidated(false);
-        }
-        return false;
-      });
-    } catch {
-      // If session wasn't validated yet, never grant access on network failure
-      setAuthChecking((checking) => {
-        if (checking) {
-          setAuthValidated(false);
-        }
-        return false;
-      });
-    }
-  }, [token, sbSession, syncFromUser, syncLanguageFromUser, handleAccountBanned]);
+      // Verify user token directly against Supabase Auth (never calls /api/auth/me or localhost)
+      let { data: userData, error: userErr } = await liveSupabase.auth.getUser(
+        session.access_token,
+      );
 
-  useEffect(() => {
-    if (token) {
-      void refreshUser();
-    } else {
-      setAuthValidated(false);
+      if ((userErr || !userData.user) && session.refresh_token) {
+        const { data: refData } = await liveSupabase.auth.refreshSession({
+          refresh_token: session.refresh_token,
+        });
+        if (refData.session?.access_token) {
+          session = refData.session;
+          const retry = await liveSupabase.auth.getUser(session.access_token);
+          userData = retry.data;
+          userErr = retry.error;
+        }
+      }
+
+      if (userErr || !userData.user) {
+        clearStoredPlayerSession();
+        setToken(null);
+        setSbSession(null);
+        setUser(null);
+        setAuthValidated(false);
+        setAuthChecking(false);
+        return;
+      }
+
+      const mappedUser = await fetchOrSyncSupabaseUserProfile(userData.user, {
+        isRegister: false,
+      });
+
+      const nextSbSession: SupabaseAuthSession = {
+        access_token: session.access_token,
+        refresh_token: session.refresh_token,
+        expires_at: session.expires_at,
+      };
+
+      setToken(session.access_token);
+      setSbSession(nextSbSession);
+      setUser(mappedUser);
+      setAuthValidated(true);
       setAuthChecking(false);
+      saveStoredPlayerSession({
+        token: session.access_token,
+        session: nextSbSession,
+        user: mappedUser,
+      });
+      syncFromUser(mappedUser);
+      syncLanguageFromUser(mappedUser);
+    } catch {
+      setAuthChecking((checking) => {
+        if (checking) {
+          setAuthValidated(false);
+        }
+        return false;
+      });
     }
+  }, [liveSupabase, sbSession?.refresh_token, syncFromUser, syncLanguageFromUser]);
+
+  // Validate / restore active Supabase Auth session on boot and whenever token changes
+  useEffect(() => {
+    void refreshUser();
   }, [token, refreshUser]);
 
   function handleAuthSuccess(newToken: string, loggedUser: User, newSession?: SupabaseAuthSession) {

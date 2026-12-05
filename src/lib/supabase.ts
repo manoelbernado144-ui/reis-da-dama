@@ -1,14 +1,182 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient, type User as SupabaseAuthUser } from '@supabase/supabase-js';
+import type { CurrencyCode, User } from '../types';
 
-export const SUPABASE_URL = 'https://iprwsdaoioolygztjdzb.supabase.co';
-export const SUPABASE_ANON_KEY = 'sb_publishable_E1ioZsxDWCfpuoZyNMBGow_72plnanH';
+function readViteEnv(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/^["']|["']$/g, '').trim();
+}
 
-export const supabase: SupabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-  auth: {
-    persistSession: false,
-    autoRefreshToken: false,
+export const SUPABASE_URL = readViteEnv(import.meta.env.VITE_SUPABASE_URL);
+export const SUPABASE_ANON_KEY = readViteEnv(import.meta.env.VITE_SUPABASE_ANON_KEY);
+
+export const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+
+export function getSupabaseConfigError(): string | null {
+  const missing: string[] = [];
+  if (!SUPABASE_URL) missing.push('VITE_SUPABASE_URL');
+  if (!SUPABASE_ANON_KEY) missing.push('VITE_SUPABASE_ANON_KEY');
+  if (missing.length === 0) return null;
+  return `Variável(is) de ambiente ausente(s) no front-end: ${missing.join(' e ')}. Configure nas Secrets/Env e recarregue.`;
+}
+
+export const supabase: SupabaseClient = createClient(
+  SUPABASE_URL || 'https://placeholder.supabase.co',
+  SUPABASE_ANON_KEY || 'missing-vite-supabase-anon-key',
+  {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+    },
   },
-});
+);
+
+export function formatSupabaseAuthError(err: unknown): string {
+  if (!err) return 'Erro desconhecido no Supabase Auth.';
+  if (typeof err === 'string') return err;
+  if (typeof err === 'object') {
+    const rec = err as {
+      message?: unknown;
+      error_description?: unknown;
+      code?: unknown;
+      status?: unknown;
+      name?: unknown;
+    };
+    const msg =
+      (typeof rec.message === 'string' && rec.message.trim()) ||
+      (typeof rec.error_description === 'string' && rec.error_description.trim()) ||
+      '';
+    const parts: string[] = [];
+    if (typeof rec.status === 'number' && rec.status > 0) parts.push(`HTTP ${rec.status}`);
+    if (typeof rec.code === 'string' && rec.code.trim()) parts.push(rec.code.trim());
+    if (msg) {
+      return parts.length > 0 ? `${msg} (${parts.join(' · ')})` : msg;
+    }
+    if (typeof rec.name === 'string' && rec.name.trim()) {
+      return parts.length > 0 ? `${rec.name.trim()} (${parts.join(' · ')})` : rec.name.trim();
+    }
+  }
+  return String(err);
+}
+
+function readNum(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const n = Number(raw.replace(',', '.'));
+    if (Number.isFinite(n)) return n;
+  }
+  return 0;
+}
+
+function readStr(row: Record<string, unknown>, keys: string[]): string | null {
+  for (const k of keys) {
+    const v = row[k];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return null;
+}
+
+/**
+ * Fetches (and on registration, safely ensures) the authenticated user's profile
+ * directly via `@supabase/supabase-js` without touching any `/api` or `localhost` route.
+ */
+export async function fetchOrSyncSupabaseUserProfile(
+  authUser: SupabaseAuthUser,
+  options?: { isRegister?: boolean; fallbackName?: string; fallbackCountryCode?: string },
+): Promise<User> {
+  const email = (authUser.email || '').trim().toLowerCase();
+  const meta = (authUser.user_metadata || {}) as Record<string, unknown>;
+  const fallbackName =
+    options?.fallbackName?.trim() ||
+    readStr(meta, ['nome', 'name', 'full_name']) ||
+    (email ? email.split('@')[0] : 'Jogador');
+
+  let profileRow: Record<string, unknown> | null = null;
+
+  try {
+    const { data: byId } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', authUser.id)
+      .maybeSingle();
+
+    if (byId && typeof byId === 'object') {
+      profileRow = byId as Record<string, unknown>;
+    } else if (options?.isRegister) {
+      // Create minimal profile row via upsert(onConflict: 'id'); never set balance or role from client.
+      const { data: upserted } = await supabase
+        .from('profiles')
+        .upsert(
+          {
+            id: authUser.id,
+            email,
+            nome: fallbackName,
+          },
+          { onConflict: 'id', ignoreDuplicates: true },
+        )
+        .select('*')
+        .maybeSingle();
+
+      if (upserted && typeof upserted === 'object') {
+        profileRow = upserted as Record<string, unknown>;
+      }
+    }
+  } catch {
+    // If profiles table has strict RLS or is still syncing via DB trigger, still allow Auth login.
+  }
+
+  const row = profileRow || {};
+  const rawFichas = readNum(row.saldo_fichas ?? row.saldo ?? 0);
+  const safeFichas = rawFichas >= 0 ? rawFichas : 0;
+  const rawDolar = readNum(row.saldo_dolar ?? 0);
+  const safeDolar = rawDolar >= 0 ? rawDolar : 0;
+
+  const countryCode =
+    readStr(row, ['country_code', 'pais']) ||
+    readStr(meta, ['country_code']) ||
+    options?.fallbackCountryCode ||
+    'BR';
+  const currency: CurrencyCode =
+    (readStr(row, ['currency', 'moeda']) as CurrencyCode | null) ||
+    (countryCode === 'BR' ? 'BRL' : 'USD');
+
+  const rawRole = readStr(row, ['role', 'cargo']) || readStr(meta, ['role']);
+  const role: 'admin' | 'player' = rawRole === 'admin' ? 'admin' : 'player';
+
+  const avatarUrl =
+    readStr(row, ['avatar_url', 'foto_url', 'photo_url', 'foto']) ||
+    readStr(meta, ['avatar_url', 'picture']) ||
+    null;
+
+  const rulesAcceptedAt =
+    readStr(row, ['rules_accepted_at']) || readStr(meta, ['rules_accepted_at']) || null;
+
+  const referralCode =
+    readStr(row, ['referral_code', 'codigo_convite']) ||
+    authUser.id.replace(/-/g, '').slice(0, 8).toUpperCase();
+
+  return {
+    id: authUser.id,
+    name: readStr(row, ['nome', 'name', 'full_name']) || fallbackName,
+    email,
+    role,
+    avatarUrl,
+    countryCode,
+    currency,
+    balanceCents: Math.round(safeFichas * 100),
+    withdrawBalanceCents: Math.round(safeDolar * 100),
+    saldoFichas: safeFichas,
+    saldoDolar: Number(safeDolar.toFixed(2)),
+    referralCode,
+    wins: Math.max(0, Math.trunc(readNum(row.wins ?? row.vitorias ?? 0))),
+    draws: Math.max(0, Math.trunc(readNum(row.draws ?? row.empates ?? 0))),
+    losses: Math.max(0, Math.trunc(readNum(row.losses ?? row.derrotas ?? 0))),
+    points: Math.max(0, Math.trunc(readNum(row.pontos ?? row.points ?? 0))),
+    rulesAcceptedAt,
+    createdAt:
+      readStr(row, ['created_at']) || authUser.created_at || new Date().toISOString(),
+  };
+}
 
 export async function resolveCriarPixUrl(): Promise<string> {
   return `${SUPABASE_URL}/functions/v1/criar-pix`;

@@ -821,42 +821,17 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
           }
         }
 
-        // Try refreshing via Supabase client first
+        // Refresh directly via Supabase Auth client (never calls /api/auth/refresh)
         try {
-          const { data } = await supabase.auth.refreshSession();
+          const { data } =
+            refreshToken && refreshToken.trim()
+              ? await supabase.auth.refreshSession({ refresh_token: refreshToken.trim() })
+              : await supabase.auth.refreshSession();
           if (data.session?.access_token) {
             return data.session.access_token;
           }
         } catch {
-          // fallback to server refresh route
-        }
-
-        if (refreshToken && refreshToken.trim()) {
-          try {
-            const refRes = await fetch('/api/auth/refresh', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ refresh_token: refreshToken.trim() }),
-            });
-            if (refRes.ok) {
-              const refData = (await refRes.json()) as {
-                token?: string;
-                session?: { access_token?: string; refresh_token?: string };
-              };
-              const freshAccess = refData.session?.access_token || refData.token || null;
-              if (freshAccess && refData.session?.refresh_token) {
-                void supabase.auth
-                  .setSession({
-                    access_token: freshAccess,
-                    refresh_token: refData.session.refresh_token,
-                  })
-                  .catch(() => {});
-              }
-              if (freshAccess) return freshAccess;
-            }
-          } catch {
-            // ignore
-          }
+          // ignore
         }
         return null;
       };

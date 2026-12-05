@@ -595,8 +595,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       setAdminToken(data.token);
       setAdminEmail(data.email || loginEmail.trim().toLowerCase());
       setRevealedBalances(null);
-    } catch {
-      setLoginError('Erro de conexão com o servidor.');
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'Falha ao autenticar no painel ADM.');
     } finally {
       setLoginLoading(false);
     }
@@ -688,8 +688,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         setRevealedBalances(null);
         void fetchOverview(adminToken);
       }
-    } catch {
-      setConfirmError('Erro de conexão com o servidor.');
+    } catch (err) {
+      setConfirmError(err instanceof Error ? err.message : 'Falha ao confirmar senha ADM.');
     } finally {
       setConfirmSubmitting(false);
     }

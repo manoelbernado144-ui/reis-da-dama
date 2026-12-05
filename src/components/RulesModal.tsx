@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { formatSupabaseAuthError, supabase } from '../lib/supabase';
 import type { User } from '../types';
 
 interface RulesModalProps {
@@ -37,7 +38,7 @@ export const RulesModal: React.FC<RulesModalProps> = ({
   const alreadyAccepted = Boolean(user?.rulesAcceptedAt);
 
   const handleAccept = async () => {
-    if (!token) {
+    if (!token || !user) {
       setError('Faça login para aceitar as Regras da Plataforma.');
       return;
     }
@@ -48,21 +49,17 @@ export const RulesModal: React.FC<RulesModalProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/rules/accept', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+      const acceptedAt = new Date().toISOString();
+      const { error: updateErr } = await supabase.auth.updateUser({
+        data: { rules_accepted_at: acceptedAt },
       });
-      const data = (await res.json()) as { user?: User; error?: string };
-      if (!res.ok || !data.user) {
-        setError(data.error || 'Não foi possível registrar o aceite das regras.');
+      if (updateErr) {
+        setError(`Supabase Auth: ${formatSupabaseAuthError(updateErr)}`);
         return;
       }
-      onAccepted(data.user);
-    } catch {
-      setError('Falha de conexão ao salvar o aceite das regras.');
+      onAccepted({ ...user, rulesAcceptedAt: acceptedAt });
+    } catch (err) {
+      setError(`Erro ao salvar aceite das regras: ${formatSupabaseAuthError(err)}`);
     } finally {
       setLoading(false);
     }
