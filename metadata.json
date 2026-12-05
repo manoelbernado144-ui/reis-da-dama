@@ -1,0 +1,6 @@
+{
+  "name": "REIS DA DAMA FUTEBOL",
+  "description": "Entre em campo, desafie seus amigos e viva cada partida. Futebol 1x1 Online e 11x11 3D com carteira em Reais, Pix, Ranking e Chat em grupo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

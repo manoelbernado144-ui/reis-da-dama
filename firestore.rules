@@ -1,0 +1,150 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net — default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email == 'manoelbernado144@gmail.com';
+    }
+
+    function isValidUserCreate(data, userId) {
+      return data.keys().hasAll(['userId', 'creditos', 'lastPaymentId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'creditos', 'saldo', 'lastPaymentId', 'createdAt', 'updatedAt']) &&
+        data.userId is string && data.userId.size() <= 128 && data.userId == userId && isValidId(data.userId) &&
+        data.creditos is number && data.creditos > 0 && data.creditos <= 5000 &&
+        (!('saldo' in data) || (data.saldo is number && data.saldo == data.creditos)) &&
+        data.lastPaymentId is string && data.lastPaymentId.size() <= 128 && isValidId(data.lastPaymentId) &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidUserUpdate(data, userId) {
+      return data.keys().hasAll(['userId', 'creditos', 'lastPaymentId', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'creditos', 'saldo', 'lastPaymentId', 'createdAt', 'updatedAt']) &&
+        data.userId is string && data.userId.size() <= 128 && data.userId == userId && isValidId(data.userId) &&
+        data.creditos is number && data.creditos >= 0 && data.creditos <= 1000000 &&
+        (!('saldo' in data) || (data.saldo is number && data.saldo >= 0 && data.saldo <= 1000000)) &&
+        data.lastPaymentId is string && data.lastPaymentId.size() <= 128 && isValidId(data.lastPaymentId) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidPixPayment(data, paymentId) {
+      return data.keys().hasAll(['paymentId', 'userId', 'valor', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['paymentId', 'userId', 'valor', 'status', 'createdAt']) &&
+        data.paymentId is string && data.paymentId.size() <= 128 && data.paymentId == paymentId && isValidId(data.paymentId) &&
+        data.userId is string && data.userId.size() <= 128 && data.userId == request.auth.uid && isValidId(data.userId) &&
+        data.valor is number && data.valor > 0 && data.valor <= 5000 &&
+        data.status is string && data.status.size() <= 16 && data.status == 'approved' &&
+        data.createdAt == request.time;
+    }
+
+    function isValidAdminCaixa(data) {
+      return data.keys().hasAll(['saldo_taxas', 'updatedAt']) &&
+        data.keys().hasOnly(['saldo_taxas', 'chavePix', 'updatedAt']) &&
+        data.saldo_taxas is number && data.saldo_taxas >= 0 && data.saldo_taxas <= 10000000 &&
+        (!('chavePix' in data) || (data.chavePix is string && data.chavePix.size() <= 140)) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidAdminTaxa(data) {
+      return data.keys().hasAll(['nome', 'email', 'valorPartida', 'valorTaxa', 'createdAt']) &&
+        data.keys().hasOnly(['nome', 'email', 'valorPartida', 'valorTaxa', 'valorJogador', 'createdAt']) &&
+        data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 120 &&
+        data.email is string && data.email.size() <= 160 &&
+        data.valorPartida is number && data.valorPartida > 0 && data.valorPartida <= 100000 &&
+        data.valorTaxa is number && data.valorTaxa >= 0 && data.valorTaxa <= 100000 &&
+        (!('valorJogador' in data) || (data.valorJogador is number && data.valorJogador >= 0 && data.valorJogador <= 100000)) &&
+        data.createdAt == request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserCreate(incoming(), userId) &&
+        !exists(/databases/$(database)/documents/pix_payments/$(incoming().lastPaymentId)) &&
+        existsAfter(/databases/$(database)/documents/pix_payments/$(incoming().lastPaymentId)) &&
+        getAfter(/databases/$(database)/documents/pix_payments/$(incoming().lastPaymentId)).data.userId == userId &&
+        getAfter(/databases/$(database)/documents/pix_payments/$(incoming().lastPaymentId)).data.valor == incoming().creditos;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserUpdate(incoming(), userId) && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().userId == existing().userId &&
+            (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['creditos', 'saldo', 'lastPaymentId', 'updatedAt']) &&
+            !exists(/databases/$(database)/documents/pix_payments/$(incoming().lastPaymentId)) &&
+            existsAfter(/databases/$(database)/documents/pix_payments/$(incoming().lastPaymentId)) &&
+            getAfter(/databases/$(database)/documents/pix_payments/$(incoming().lastPaymentId)).data.userId == userId &&
+            incoming().creditos == existing().creditos + getAfter(/databases/$(database)/documents/pix_payments/$(incoming().lastPaymentId)).data.valor
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    match /pix_payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (
+        isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser() &&
+        isValidId(paymentId) &&
+        isValidPixPayment(incoming(), paymentId) &&
+        existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastPaymentId == paymentId;
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /admin/caixa {
+      allow get: if isAdmin();
+      allow create, update: if isAdmin() && isValidAdminCaixa(incoming());
+      allow delete: if false;
+    }
+
+    match /admin/taxas/registros/{taxaId} {
+      allow get: if isValidId(taxaId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(taxaId) && isAdmin() && isValidAdminTaxa(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

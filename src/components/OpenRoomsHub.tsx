@@ -1,0 +1,373 @@
+import React, { useEffect, useState } from 'react';
+import { Lock, PlusCircle, RefreshCw, Users, Wallet } from 'lucide-react';
+import { useCurrency } from '../lib/currency';
+import { formatGameNameByLang, useI18n } from '../lib/i18n';
+import {
+  STAKE_OPTIONS_CENTS,
+  type OnlineGameType,
+  type RoomSummary,
+  type User,
+} from '../types';
+import { OnlinePlayersBar } from './OnlinePlayersBar';
+import { PlayerAvatar, PlayerBadge } from './PlayerBadge';
+
+interface OpenRoomsHubProps {
+  user: User | null;
+  token: string | null;
+  onCreateRoom: (gameType: OnlineGameType, stakeCents: number) => void;
+  onJoinRoom: (room: RoomSummary) => void;
+  onRequireLogin: () => void;
+  onRequireRules: () => void;
+  onOpenWallet: () => void;
+}
+
+export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
+  user,
+  token,
+  onCreateRoom,
+  onJoinRoom,
+  onRequireLogin,
+  onRequireRules,
+  onOpenWallet,
+}) => {
+  const { formatMoney } = useCurrency();
+  const { lang, t } = useI18n();
+  const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [selectedGame, setSelectedGame] = useState<OnlineGameType>('dama');
+  const [selectedStakeCents, setSelectedStakeCents] = useState<number>(200);
+  const [gameFilter, setGameFilter] = useState<'all' | OnlineGameType>('all');
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
+  const loadRoomsHttp = async () => {
+    try {
+      const res = await fetch('/api/rooms/open', { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as { rooms?: RoomSummary[] };
+        if (Array.isArray(data.rooms)) {
+          setRooms(data.rooms);
+        }
+      }
+    } catch {
+      // ignore transient network error
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadRoomsHttp();
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+    ws.onopen = () => {
+      setWsConnected(true);
+      ws.send(JSON.stringify({ type: 'room:list' }));
+    };
+    ws.onclose = () => setWsConnected(false);
+    ws.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(String(evt.data)) as { type?: string; rooms?: RoomSummary[] };
+        if (msg.type === 'room:list' && Array.isArray(msg.rooms)) {
+          setRooms(msg.rooms);
+          setLoading(false);
+        }
+      } catch {
+        // ignore invalid json
+      }
+    };
+    return () => {
+      ws.close();
+    };
+  }, []);
+
+  const filteredRooms = rooms.filter((r) =>
+    gameFilter === 'all' ? true : r.gameType === gameFilter,
+  );
+
+  function handleClickCreate() {
+    setFeedbackError(null);
+    if (!user || !token) {
+      onRequireLogin();
+      return;
+    }
+    if (!user.rulesAcceptedAt) {
+      onRequireRules();
+      return;
+    }
+    onCreateRoom(selectedGame, selectedStakeCents);
+  }
+
+  function handleClickJoin(room: RoomSummary) {
+    setFeedbackError(null);
+    if (!user || !token) {
+      onRequireLogin();
+      return;
+    }
+    if (!user.rulesAcceptedAt) {
+      onRequireRules();
+      return;
+    }
+    if (room.hostUserId && room.hostUserId === user.id) {
+      setFeedbackError(t('rooms.yourRoom'));
+      return;
+    }
+    onJoinRoom(room);
+  }
+
+  const gameOptions: OnlineGameType[] = ['dama', 'velha', 'xadrez', 'corrida', 'downhill', 'domino', 'truco'];
+
+  return (
+    <section className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+      {/* Online Players Bar on Jogar screen */}
+      <OnlinePlayersBar compact />
+
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-zinc-800 pb-5">
+        <div>
+          <h1 className="font-display text-3xl font-extrabold tracking-wide text-white uppercase sm:text-4xl">
+            {t('games.chooseTitleLead')}{' '}
+            <span className="text-[#FACC15]">{t('games.chooseTitleHighlight')}</span>
+          </h1>
+          <p className="mt-1 text-sm text-zinc-400">{t('games.chooseSubtitle')}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-300">
+            <span
+              className={`h-2 w-2 rounded-full ${wsConnected ? 'bg-emerald-400' : 'bg-zinc-600'}`}
+            />
+            <span>{wsConnected ? t('rooms.live') : t('rooms.connecting')}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadRoomsHttp()}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-900"
+          >
+            <RefreshCw className="h-3.5 w-3.5 text-[#FACC15]" />
+            <span>{t('rooms.refresh')}</span>
+          </button>
+        </div>
+      </div>
+
+      {feedbackError && (
+        <div className="mt-4 rounded-lg border border-red-500/40 bg-red-500/15 px-4 py-3 text-xs font-semibold text-red-200">
+          {feedbackError}
+        </div>
+      )}
+
+      {/* Open Rooms List */}
+      <div className="mt-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm font-bold text-white">
+            <Users className="h-4 w-4 text-[#FACC15]" />
+            <span>{t('rooms.waitingTables', { count: filteredRooms.length })}</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(['all', 'dama', 'velha', 'xadrez', 'corrida', 'downhill', 'domino', 'truco'] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setGameFilter(key)}
+                className={`min-h-[34px] rounded-md px-3 text-xs font-semibold transition-colors ${
+                  gameFilter === key
+                    ? 'bg-[#FACC15] text-black'
+                    : 'border border-zinc-800 bg-zinc-950 text-zinc-300 hover:text-white'
+                }`}
+              >
+                {key === 'all' ? t('rooms.allGames') : formatGameNameByLang(key, lang)}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="mt-4 space-y-2.5">
+            {[1, 2].map((i) => (
+              <div key={i} className="h-20 animate-pulse rounded-xl bg-zinc-900/70" />
+            ))}
+          </div>
+        ) : filteredRooms.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-zinc-800 bg-[#0D0D0F] p-8 text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-[#FACC15]/10 text-[#FACC15]">
+              <Users className="h-6 w-6" />
+            </div>
+            <p className="mt-3 text-base font-bold text-white">{t('rooms.emptyTitle')}</p>
+            <p className="mt-1 text-xs text-zinc-400">{t('rooms.emptyDesc')}</p>
+          </div>
+        ) : (
+          <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+            {filteredRooms.map((room) => {
+              const isOwnRoom = Boolean(user && room.hostUserId && room.hostUserId === user.id);
+              return (
+                <div
+                  key={room.id}
+                  className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-[#0D0D0F] p-4 transition-colors hover:border-[#FACC15]/50"
+                >
+                  <div className="flex min-w-0 items-center gap-3.5">
+                    <div className="relative shrink-0">
+                      <PlayerAvatar
+                        name={room.hostName}
+                        avatarUrl={room.hostAvatarUrl}
+                        badge={room.hostBadge}
+                        size="md"
+                        seed={room.hostUserId || room.hostName}
+                      />
+                      <span
+                        className="absolute right-0 bottom-0 h-3 w-3 rounded-full bg-emerald-400 ring-2 ring-[#0D0D0F]"
+                        title="Online"
+                      />
+                    </div>
+
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-sm font-bold text-white">
+                          {room.hostName}
+                        </span>
+                        <PlayerBadge tier={room.hostBadge} size="xs" />
+                        <span className="rounded border border-[#FACC15]/40 bg-[#FACC15]/15 px-2 py-0.5 text-[10px] font-extrabold text-[#FACC15] uppercase">
+                          {formatGameNameByLang(room.gameType, lang)}
+                        </span>
+                        {room.gameType === 'domino' && (
+                          <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-300 uppercase">
+                            {room.dominoMode === '2v2'
+                              ? '2x2'
+                              : room.dominoMode === '4p_free'
+                                ? '4P'
+                                : '1x1'}{' '}
+                            · {room.currentPlayers || 1}/{room.maxPlayers || 2}
+                          </span>
+                        )}
+                        {room.gameType === 'truco' && (
+                          <span className="rounded border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-300 uppercase">
+                            {room.trucoMode === '3v3'
+                              ? '3x3'
+                              : room.trucoMode === '2v2'
+                                ? '2x2'
+                                : '1x1'}{' '}
+                            · {room.currentPlayers || 1}/{room.maxPlayers || 2}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+                        <strong className="font-mono-num text-emerald-400">
+                          {formatMoney(room.stakeCents)}
+                        </strong>
+                        <span className="text-zinc-700">·</span>
+                        <span className="font-mono-num text-[11px] text-zinc-500">
+                          #{room.code}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isOwnRoom}
+                    onClick={() => handleClickJoin(room)}
+                    className="min-h-[42px] shrink-0 rounded-lg bg-[#FACC15] px-5 py-2 text-xs font-extrabold text-black uppercase transition-colors hover:bg-[#EAB308] disabled:opacity-45"
+                  >
+                    {isOwnRoom ? t('rooms.yourRoom') : t('rooms.enter')}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Create New Real-Money Room Panel */}
+      <div className="mt-8 rounded-xl border border-zinc-800 bg-[#0D0D0F] p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-4">
+          <div>
+            <h2 className="font-display text-2xl font-extrabold tracking-wide text-[#FACC15] uppercase">
+              {t('rooms.createTitle')}
+            </h2>
+            <p className="mt-0.5 text-xs text-zinc-400">{t('rooms.createDesc')}</p>
+          </div>
+          {user && (
+            <div className="font-mono-num text-xs font-semibold text-zinc-300">
+              {t('wallet.availableBalance')}:{' '}
+              <span className="text-[#FACC15]">{formatMoney(user.balanceCents)}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="lg:col-span-5">
+            <div className="text-xs font-bold text-zinc-300 uppercase">{t('rooms.stepGame')}</div>
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+              {gameOptions.map((g) => {
+                const active = selectedGame === g;
+                return (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setSelectedGame(g)}
+                    className={`min-h-[54px] rounded-lg border px-2 py-2 text-center transition-colors ${
+                      active
+                        ? 'border-[#FACC15] bg-[#FACC15] text-black'
+                        : 'border-zinc-800 bg-zinc-950 text-white hover:border-zinc-700'
+                    }`}
+                  >
+                    <div className="text-xs font-extrabold uppercase">
+                      {formatGameNameByLang(g, lang)}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="lg:col-span-7">
+            <div className="text-xs font-bold text-zinc-300 uppercase">{t('rooms.stepStake')}</div>
+            <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-6">
+              {STAKE_OPTIONS_CENTS.map((val) => {
+                const active = selectedStakeCents === val;
+                return (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setSelectedStakeCents(val)}
+                    className={`font-mono-num min-h-[44px] rounded-lg border px-2 text-xs font-extrabold transition-colors ${
+                      active
+                        ? 'border-[#FACC15] bg-[#FACC15] text-black'
+                        : 'border-zinc-800 bg-zinc-950 text-white hover:border-zinc-700'
+                    }`}
+                  >
+                    {formatMoney(val)}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              {!user ? (
+                <button
+                  type="button"
+                  onClick={onRequireLogin}
+                  className="inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-lg bg-[#FACC15] px-5 py-2.5 text-sm font-extrabold text-black uppercase hover:bg-[#EAB308]"
+                >
+                  <Lock className="h-4 w-4" />
+                  <span>{t('rooms.loginToCreate')}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleClickCreate}
+                  className="inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-lg bg-[#FACC15] px-5 py-2.5 text-sm font-extrabold text-black uppercase hover:bg-[#EAB308]"
+                >
+                  <PlusCircle className="h-4 w-4" />
+                  <span>
+                    {t('rooms.createBtn', {
+                      game: formatGameNameByLang(selectedGame, lang),
+                      stake: formatMoney(selectedStakeCents),
+                    })}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+};

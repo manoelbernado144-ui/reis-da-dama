@@ -1,0 +1,419 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Check,
+  Copy,
+  Gift,
+  Instagram,
+  LogIn,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Swords,
+  Trophy,
+  Users,
+  X,
+} from 'lucide-react';
+import { formatGameNameByLang, useI18n } from '../lib/i18n';
+import { useSocial } from '../lib/socialContext';
+import type { OnlineGameType, ReferralOverview, RoomInviteItem, User } from '../types';
+import { buildInviteUrl, trackInviteShare } from './InviteModal';
+import { WhatsAppIcon } from './WhatsAppSupport';
+
+interface MyInvitesViewProps {
+  token: string | null;
+  user: User | null;
+  onRequireLogin: () => void;
+  onOpenInviteModal: () => void;
+}
+
+const GAME_CHOICES: OnlineGameType[] = ['dama', 'xadrez', 'velha', 'corrida', 'downhill', 'domino', 'truco'];
+
+export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
+  token,
+  user,
+  onRequireLogin,
+  onOpenInviteModal,
+}) => {
+  const { lang, t } = useI18n();
+  const { invites, acceptRoomInvite, declineRoomInvite, inviteBack } = useSocial();
+
+  const [inviteTab, setInviteTab] = useState<'incoming' | 'outgoing'>('incoming');
+  const [inviteBackOpenId, setInviteBackOpenId] = useState<string | null>(null);
+  const [data, setData] = useState<ReferralOverview | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [instaCopied, setInstaCopied] = useState(false);
+
+  const loadReferrals = useCallback(async () => {
+    if (!token || !user || user.role === 'admin') return;
+    setLoading(true);
+    try {
+      const res = await fetch('/api/referrals/me', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const json = (await res.json()) as ReferralOverview;
+        setData(json);
+      }
+    } catch {
+      // ignore transient network errors
+    } finally {
+      setLoading(false);
+    }
+  }, [token, user]);
+
+  useEffect(() => {
+    void loadReferrals();
+  }, [loadReferrals]);
+
+  const incomingInvites = invites.filter((i) => i.direction === 'incoming');
+  const outgoingInvites = invites.filter((i) => i.direction === 'outgoing');
+  const displayedInvites = inviteTab === 'incoming' ? incomingInvites : outgoingInvites;
+
+  const code = data?.referralCode || user?.referralCode || '';
+  const inviteUrl = code ? buildInviteUrl(code) : '';
+  const shareText = `Vem jogar comigo no REIS DA DAMA! Salas online entre jogadores reais: ${inviteUrl}`;
+  const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
+
+  async function handleCopy() {
+    if (!inviteUrl) return;
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
+    } catch {
+      // ignore
+    }
+    setCopied(true);
+    setInstaCopied(false);
+    setTimeout(() => setCopied(false), 2500);
+    await trackInviteShare(token);
+    void loadReferrals();
+  }
+
+  async function handleWhatsApp() {
+    await trackInviteShare(token);
+    void loadReferrals();
+  }
+
+  async function handleInstagram() {
+    try {
+      await navigator.clipboard.writeText(shareText);
+    } catch {
+      // ignore
+    }
+    setInstaCopied(true);
+    await trackInviteShare(token);
+    void loadReferrals();
+  }
+
+  function handleSendInviteBack(inv: RoomInviteItem, gameType: OnlineGameType) {
+    inviteBack(inv, gameType);
+    setInviteBackOpenId(null);
+  }
+
+  return (
+    <section className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-zinc-800 pb-5">
+        <div>
+          <h1 className="font-display text-3xl font-extrabold tracking-wide text-white uppercase sm:text-4xl">
+            {t('myInvites.titleLead')}{' '}
+            <span className="text-[#FACC15]">{t('myInvites.titleHighlight')}</span>
+          </h1>
+          <p className="mt-1 text-sm text-zinc-300">{t('myInvites.subtitle')}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          {user && (
+            <button
+              type="button"
+              onClick={() => void loadReferrals()}
+              className="flex min-h-[42px] items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 text-xs font-semibold text-white hover:bg-zinc-900"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 text-[#FACC15] ${loading ? 'animate-spin' : ''}`} />
+              <span>{t('myInvites.refresh')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenInviteModal}
+            className="flex min-h-[42px] items-center gap-2 rounded-lg bg-[#FACC15] px-4 text-xs font-extrabold text-black uppercase hover:bg-[#EAB308]"
+          >
+            <Gift className="h-4 w-4" />
+            <span>{t('myInvites.cta')}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Room Invites Section (Accept -> Enter Room directly, Decline, Invite Back) */}
+      <div className="mt-6 rounded-xl border border-[#FACC15]/30 bg-[#0D0D0F] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-4">
+          <div className="flex items-center gap-2">
+            <Swords className="h-5 w-5 text-[#FACC15]" />
+            <h2 className="font-display text-2xl font-extrabold tracking-wide text-white uppercase">
+              {t('myInvites.roomInvitesTitle', { count: invites.length })}
+            </h2>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setInviteTab('incoming')}
+              className={`min-h-[36px] rounded-lg px-3.5 text-xs font-extrabold uppercase transition-colors ${
+                inviteTab === 'incoming'
+                  ? 'bg-[#FACC15] text-black'
+                  : 'border border-zinc-800 bg-zinc-950 text-zinc-300 hover:text-white'
+              }`}
+            >
+              {t('myInvites.receivedTab')} ({incomingInvites.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setInviteTab('outgoing')}
+              className={`min-h-[36px] rounded-lg px-3.5 text-xs font-extrabold uppercase transition-colors ${
+                inviteTab === 'outgoing'
+                  ? 'bg-[#FACC15] text-black'
+                  : 'border border-zinc-800 bg-zinc-950 text-zinc-300 hover:text-white'
+              }`}
+            >
+              {t('myInvites.sentTab')} ({outgoingInvites.length})
+            </button>
+          </div>
+        </div>
+
+        {displayedInvites.length === 0 ? (
+          <div className="mt-4 rounded-lg border border-zinc-800 bg-zinc-950 p-6 text-center text-sm text-zinc-400">
+            {t('myInvites.noRoomInvites')}
+          </div>
+        ) : (
+          <div className="mt-4 space-y-3">
+            {displayedInvites.map((inv) => {
+              const isIncoming = inv.direction === 'incoming';
+              const peerName = isIncoming ? inv.fromUserName : inv.toUserName;
+              const peerFlag = isIncoming ? inv.fromCountryFlag : inv.toCountryFlag;
+              const peerLang = isIncoming ? inv.fromLang : inv.toLang;
+              const peerAvatar = isIncoming ? inv.fromAvatarUrl : inv.toAvatarUrl;
+              const gameName = formatGameNameByLang(inv.gameType, lang);
+              const pickerOpen = inviteBackOpenId === inv.id;
+
+              const statusColor =
+                inv.status === 'accepted'
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : inv.status === 'declined'
+                    ? 'border-red-500/40 bg-red-500/15 text-red-300'
+                    : 'border-[#FACC15]/40 bg-[#FACC15]/10 text-[#FACC15]';
+
+              const statusLabel =
+                inv.status === 'accepted'
+                  ? t('myInvites.statusAccepted')
+                  : inv.status === 'declined'
+                    ? t('myInvites.statusDeclined')
+                    : t('myInvites.statusPending');
+
+              return (
+                <div
+                  key={inv.id}
+                  className="rounded-xl border border-zinc-800 bg-zinc-950 p-4 transition-colors hover:border-[#FACC15]/40"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="relative h-12 w-12 shrink-0">
+                        {peerAvatar ? (
+                          <img
+                            src={peerAvatar}
+                            alt={peerName}
+                            className="h-12 w-12 rounded-full object-cover ring-2 ring-zinc-800"
+                          />
+                        ) : (
+                          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-zinc-800 text-sm font-extrabold text-[#FACC15]">
+                            {peerName.slice(0, 2).toUpperCase()}
+                          </div>
+                        )}
+                        <span className="absolute right-0 bottom-0 h-3 w-3 rounded-full bg-emerald-400 ring-2 ring-zinc-950" />
+                      </div>
+
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-white">{peerName}</span>
+                          <span className="text-base leading-none">{peerFlag}</span>
+                          <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#FACC15]">
+                            {peerLang.toUpperCase()}
+                          </span>
+                          <span
+                            className={`rounded border px-2 py-0.5 text-[10px] font-extrabold uppercase ${statusColor}`}
+                          >
+                            {statusLabel}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-zinc-300">
+                          {isIncoming
+                            ? t('myInvites.invitedYouFor', { game: gameName })
+                            : t('myInvites.youInvitedFor', { game: gameName })}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Action Buttons: Accept, Decline, Invite Back */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isIncoming && inv.status === 'pending' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => acceptRoomInvite(inv.id)}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-500 px-4 text-xs font-extrabold text-black uppercase transition-colors hover:bg-emerald-400"
+                          >
+                            <Play className="h-3.5 w-3.5 fill-black" />
+                            <span>{t('myInvites.acceptEnter')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => declineRoomInvite(inv.id)}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/15 px-3.5 text-xs font-bold text-red-200 uppercase transition-colors hover:bg-red-500/25"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            <span>{t('myInvites.decline')}</span>
+                          </button>
+                        </>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInviteBackOpenId((prev) => (prev === inv.id ? null : inv.id))
+                        }
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#FACC15]/50 bg-[#FACC15]/10 px-3.5 text-xs font-extrabold text-[#FACC15] uppercase transition-colors hover:bg-[#FACC15] hover:text-black"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>{t('myInvites.inviteBack')}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {pickerOpen && (
+                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-zinc-800 pt-3">
+                      <span className="text-[11px] font-bold text-zinc-400 uppercase">
+                        {t('online.chooseGame')}
+                      </span>
+                      {GAME_CHOICES.map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          onClick={() => handleSendInviteBack(inv, g)}
+                          className="min-h-[34px] rounded-md bg-[#FACC15] px-3 text-xs font-extrabold text-black uppercase hover:bg-[#EAB308]"
+                        >
+                          {formatGameNameByLang(g, lang)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Referral Link & Friends Section */}
+      {!user || !token ? (
+        <div className="mt-6 rounded-xl border border-zinc-800 bg-[#0D0D0F] p-6 text-center">
+          <Gift className="mx-auto h-10 w-10 text-[#FACC15]" />
+          <p className="mx-auto mt-2 max-w-md text-sm text-zinc-300">{t('invite.loginPrompt')}</p>
+          <button
+            type="button"
+            onClick={onRequireLogin}
+            className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#FACC15] px-6 py-2.5 text-xs font-extrabold text-black uppercase hover:bg-[#EAB308]"
+          >
+            <LogIn className="h-4 w-4" />
+            <span>{t('invite.loginCta')}</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="rounded-xl border border-zinc-800 bg-[#0D0D0F] p-5">
+              <div className="flex items-center gap-2 text-xs text-zinc-400">
+                <Users className="h-4 w-4 text-[#FACC15]" />
+                <span>{t('myInvites.invitedCount')}</span>
+              </div>
+              <div className="font-mono-num mt-2 text-3xl font-extrabold text-white">
+                {data?.invitedCount ?? 0}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800 bg-[#0D0D0F] p-5">
+              <div className="flex items-center gap-2 text-xs text-zinc-400">
+                <Trophy className="h-4 w-4 text-emerald-400" />
+                <span>{t('myInvites.playedCount')}</span>
+              </div>
+              <div className="font-mono-num mt-2 text-3xl font-extrabold text-emerald-400">
+                {data?.playedCount ?? 0}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800 bg-[#0D0D0F] p-5">
+              <div className="flex items-center gap-2 text-xs text-zinc-400">
+                <Send className="h-4 w-4 text-zinc-300" />
+                <span>{t('myInvites.sentCount')}</span>
+              </div>
+              <div className="font-mono-num mt-2 text-3xl font-extrabold text-white">
+                {data?.invitesSentCount ?? 0}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-6 rounded-xl border border-zinc-800 bg-[#0D0D0F] p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold tracking-wider text-zinc-300 uppercase">
+                {t('invite.yourLink')}
+              </span>
+              <span className="font-mono-num rounded bg-[#FACC15]/15 px-2.5 py-0.5 text-xs font-bold text-[#FACC15]">
+                {code}
+              </span>
+            </div>
+
+            <div className="font-mono-num mt-3 truncate rounded-lg border border-zinc-800 bg-black px-3.5 py-2.5 text-xs text-white sm:text-sm">
+              {inviteUrl}
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#FACC15] px-4 text-xs font-extrabold text-black uppercase hover:bg-[#EAB308]"
+              >
+                {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                <span>{copied ? t('invite.linkCopied') : t('invite.copyLink')}</span>
+              </button>
+
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={handleWhatsApp}
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#25D366] px-4 text-xs font-extrabold text-black uppercase hover:bg-[#2be070]"
+              >
+                <WhatsAppIcon className="h-4 w-4" />
+                <span>{t('invite.sendWhatsApp')}</span>
+              </a>
+
+              <a
+                href="https://www.instagram.com/direct/inbox/"
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={handleInstagram}
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-pink-600 via-fuchsia-600 to-amber-500 px-4 text-xs font-extrabold text-white uppercase hover:opacity-95"
+              >
+                <Instagram className="h-4 w-4" />
+                <span>{t('invite.sendInstagram')}</span>
+              </a>
+            </div>
+
+            {instaCopied && (
+              <div className="mt-3 rounded-lg border border-pink-500/30 bg-pink-500/10 px-3.5 py-2 text-xs text-pink-200">
+                {t('invite.instaNotice')}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  );
+};

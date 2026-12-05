@@ -1,0 +1,115 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Barlow Condensed', system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    font-family: var(--font-sans);
+    background-color: #050505;
+    color: #ffffff;
+    scroll-behavior: smooth;
+    overflow-x: hidden;
+    max-width: 100vw;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes trucoCardSlap {
+  0% {
+    opacity: 0;
+    transform: translateY(-22px) scale(1.16) rotate(-5deg);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(2px) scale(0.97) rotate(1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes trucoCardDeal {
+  0% {
+    opacity: 0;
+    transform: translateY(-34px) scale(0.84) rotate(-8deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes trucoBubblePop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.72);
+  }
+  65% {
+    opacity: 1;
+    transform: translate(-50%, -2px) scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.animate-truco-slap {
+  animation: trucoCardSlap 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-truco-deal {
+  animation: trucoCardDeal 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-truco-bubble {
+  animation: trucoBubblePop 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.truco-card-back-lattice {
+  background-image:
+    repeating-linear-gradient(
+      45deg,
+      rgba(253, 230, 138, 0.16) 0px,
+      rgba(253, 230, 138, 0.16) 2px,
+      transparent 2px,
+      transparent 7px
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(253, 230, 138, 0.16) 0px,
+      rgba(253, 230, 138, 0.16) 2px,
+      transparent 2px,
+      transparent 7px
+    );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

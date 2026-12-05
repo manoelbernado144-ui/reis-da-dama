@@ -1,0 +1,155 @@
+{
+  "entities": {
+    "UserCredits": {
+      "title": "UserCredits",
+      "description": "Documento do jogador na coleção users com saldo unificado e créditos Pix.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID do jogador autenticado",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "creditos": {
+          "type": "number",
+          "description": "Saldo acumulado de créditos/saldo do jogador"
+        },
+        "saldo": {
+          "type": "number",
+          "description": "Saldo unificado fictício em R$ do jogador"
+        },
+        "lastPaymentId": {
+          "type": "string",
+          "description": "ID do último pagamento Pix creditado",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criação do documento"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp da última atualização de saldo"
+        }
+      },
+      "required": ["userId", "creditos", "updatedAt"]
+    },
+    "PixPaymentReceipt": {
+      "title": "PixPaymentReceipt",
+      "description": "Comprovante imutável de pagamento Pix aprovado para garantir crédito único por payment_id.",
+      "type": "object",
+      "properties": {
+        "paymentId": {
+          "type": "string",
+          "description": "Identificador único do pagamento Pix aprovado",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID do jogador que recebeu o saldo",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "valor": {
+          "type": "number",
+          "description": "Valor em R$ somado ao saldo do jogador"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["approved"],
+          "description": "Status final confirmado do pagamento"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de confirmação do pagamento"
+        }
+      },
+      "required": ["paymentId", "userId", "valor", "status", "createdAt"]
+    },
+    "AdminCaixa": {
+      "title": "AdminCaixa",
+      "description": "Caixa administrativo contendo saldo_taxas (10% por partida) e chave Pix cadastrada do ADM.",
+      "type": "object",
+      "properties": {
+        "saldo_taxas": {
+          "type": "number",
+          "description": "Saldo acumulado de taxas de 10% do ADM em R$"
+        },
+        "chavePix": {
+          "type": "string",
+          "description": "Chave Pix cadastrada do ADM para saques",
+          "maxLength": 140
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e hora da última movimentação do caixa"
+        }
+      },
+      "required": ["saldo_taxas", "updatedAt"]
+    },
+    "AdminTaxa": {
+      "title": "AdminTaxa",
+      "description": "Registro histórico de taxa de 10% gerada por partida.",
+      "type": "object",
+      "properties": {
+        "nome": {
+          "type": "string",
+          "description": "Nome do jogador vencedor",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "description": "Email do jogador vencedor",
+          "maxLength": 160
+        },
+        "valorPartida": {
+          "type": "number",
+          "description": "Valor total da partida em R$"
+        },
+        "valorTaxa": {
+          "type": "number",
+          "description": "Valor da taxa de 10% creditada ao ADM em R$"
+        },
+        "valorJogador": {
+          "type": "number",
+          "description": "Valor de 90% pago ao jogador vencedor em R$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e hora do registro da taxa"
+        }
+      },
+      "required": ["nome", "email", "valorPartida", "valorTaxa", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserCredits" },
+      "description": "Documento do jogador contendo saldo/creditos atualizado após Pix aprovado."
+    },
+    "/pix_payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PixPaymentReceipt" },
+      "description": "Registro imutável por payment_id para impedir crédito duplicado."
+    },
+    "/admin/caixa": {
+      "schema": { "$ref": "#/entities/AdminCaixa" },
+      "description": "Documento único do caixa ADM com saldo_taxas (10% por partida) e chave Pix."
+    },
+    "/admin/taxas/registros/{taxaId}": {
+      "schema": { "$ref": "#/entities/AdminTaxa" },
+      "description": "Histórico de taxas de 10% por partida do ADM."
+    }
+  }
+}

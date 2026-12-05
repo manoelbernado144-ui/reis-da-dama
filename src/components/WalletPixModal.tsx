@@ -1,0 +1,1793 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDownCircle,
+  ArrowUpCircle,
+  Check,
+  Copy,
+  CreditCard,
+  ExternalLink,
+  History,
+  QrCode,
+  Wallet,
+  X,
+} from 'lucide-react';
+import QRCode from 'qrcode';
+import { playPaymentApprovedSound } from '../lib/audio';
+import { useCurrency } from '../lib/currency';
+import { creditPixInFirestoreOnce } from '../lib/firebase';
+import { formatNativeCurrency, parseMoneyInputToCents } from '../lib/format';
+import { useI18n } from '../lib/i18n';
+import { supabase, useSupabaseClient } from '../lib/supabase';
+import type { CurrencyCode, PaymentMethod, User, WalletTransaction } from '../types';
+import { WHATSAPP_SUPPORT_URL, WhatsAppIcon } from './WhatsAppSupport';
+
+function isSafePayPalCheckoutUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'www.paypal.com' ||
+      host === 'paypal.com' ||
+      host === 'www.sandbox.paypal.com' ||
+      host === 'sandbox.paypal.com'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function extractProfileBalanceCents(row: Record<string, unknown> | null | undefined): number | null {
+  if (!row || typeof row !== 'object') return null;
+  const candidates = [row.saldo_fichas, row.saldo, row.saldo_brl, row.balance];
+  for (const candidate of candidates) {
+    if (candidate === null || candidate === undefined || candidate === '') continue;
+    const num =
+      typeof candidate === 'number'
+        ? candidate
+        : typeof candidate === 'string'
+          ? Number(candidate.replace(',', '.'))
+          : NaN;
+    if (Number.isFinite(num) && num >= 0) {
+      return Math.round(num * 100);
+    }
+  }
+  return null;
+}
+
+interface WalletPixModalProps {
+  open: boolean;
+  initialTab?: 'deposit' | 'withdraw' | 'history';
+  token: string | null;
+  refreshToken?: string | null;
+  user: User | null;
+  onClose: () => void;
+  onRequireLogin: () => void;
+  onUserUpdated: (user: User) => void;
+  onPixCredited?: (message: string, updatedUser: User) => void;
+}
+
+const PIX_QUICK_DEPOSITS_CENTS = [500, 1000, 2500, 5000, 10000];
+const PAYPAL_QUICK_DEPOSITS_CENTS = [200, 500, 1000, 2500, 5000];
+const PIX_MIN_CENTS = 200; // R$ 2,00
+const PIX_MAX_CENTS = 500_000; // R$ 5.000,00
+const PAYPAL_MIN_CENTS = 200; // US$ 2.00
+const PAYPAL_MAX_CENTS = 100_000; // US$ 1,000.00
+
+function formatDepositMethodAmount(cents: number, method: PaymentMethod): string {
+  const safe = Math.max(0, Math.round(cents));
+  if (method === 'paypal') {
+    return `US$ ${(safe / 100).toFixed(2)}`;
+  }
+  return formatNativeCurrency(safe, 'BRL');
+}
+
+function formatQuickDepositButtonLabel(cents: number, method: PaymentMethod): string {
+  if (method === 'paypal') {
+    return `US$ ${(cents / 100).toFixed(2)}`;
+  }
+  const reais = cents / 100;
+  return Number.isInteger(reais) ? `R$ ${reais}` : formatNativeCurrency(cents, 'BRL');
+}
+
+function statusLabel(
+  status: WalletTransaction['status'],
+): { text: string; color: string; badgeCls: string } {
+  switch (status) {
+    case 'paid':
+    case 'approved':
+    case 'auto_approved':
+      return {
+        text: 'APROVADO/PAGO',
+        color: 'text-emerald-400',
+        badgeCls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400',
+      };
+    case 'completed':
+      return {
+        text: 'CONCLUÍDO',
+        color: 'text-emerald-400',
+        badgeCls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400',
+      };
+    case 'rejected':
+      return {
+        text: 'REPROVADO',
+        color: 'text-red-400',
+        badgeCls: 'border-red-500/40 bg-red-500/15 text-red-400',
+      };
+    default:
+      return {
+        text: 'PENDENTE',
+        color: 'text-[#FACC15]',
+        badgeCls: 'border-[#FACC15]/40 bg-[#FACC15]/15 text-[#FACC15]',
+      };
+  }
+}
+
+function typeLabel(tx: WalletTransaction): string {
+  const methodSuffix = tx.paymentMethod === 'paypal' ? ' PayPal' : tx.paymentMethod === 'pix' ? ' Pix' : '';
+  switch (tx.type) {
+    case 'deposit':
+      return `Recarga${methodSuffix || ' Pix'}`;
+    case 'withdraw':
+      return `Saque${methodSuffix || ' Pix'}`;
+    case 'bet':
+      return 'Aposta';
+    case 'bet_win':
+      return 'Prêmio Aposta';
+    case 'bet_refund':
+      return 'Estorno Aposta';
+    case 'admin_adjust':
+      return 'Ajuste';
+    case 'referral_bonus':
+      return 'Bônus de Convite';
+  }
+}
+
+function centsToInputStr(cents: number, currency: CurrencyCode): string {
+  const str = (cents / 100).toFixed(2);
+  return currency === 'BRL' ? str.replace('.', ',') : str;
+}
+
+export const WalletPixModal: React.FC<WalletPixModalProps> = ({
+  open,
+  initialTab = 'deposit',
+  token,
+  refreshToken = null,
+  user,
+  onClose,
+  onRequireLogin,
+  onUserUpdated,
+  onPixCredited,
+}) => {
+  const {
+    currency,
+    currencyRate,
+    isBrazil,
+    currencySymbol,
+    currencyLabel,
+    formatMoney,
+    formatNative,
+  } = useCurrency();
+  const { t } = useI18n();
+  const sbClient = useSupabaseClient();
+
+  const withdrawMinCents = useMemo(
+    () => (isBrazil ? 1000 : Math.ceil(1000 / currencyRate)),
+    [isBrazil, currencyRate],
+  );
+  const withdrawMaxCents = useMemo(
+    () => (isBrazil ? 500_000 : Math.floor(500_000 / currencyRate)),
+    [isBrazil, currencyRate],
+  );
+
+  const [tab, setTab] = useState<'deposit' | 'withdraw' | 'history'>(initialTab);
+  const [depositMethod, setDepositMethod] = useState<PaymentMethod>(isBrazil ? 'pix' : 'paypal');
+  const [depositInput, setDepositInput] = useState(isBrazil ? '10,00' : '5.00');
+  const [activeDeposit, setActiveDeposit] = useState<WalletTransaction | null>(null);
+  const [savedPaymentId, setSavedPaymentId] = useState<string | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [qrGenerationNonce, setQrGenerationNonce] = useState(0);
+
+  const depositCurrency: CurrencyCode = depositMethod === 'paypal' ? 'USD' : 'BRL';
+  const depositSymbol = depositMethod === 'paypal' ? 'US$' : 'R$';
+  const depositMinCents = depositMethod === 'paypal' ? PAYPAL_MIN_CENTS : PIX_MIN_CENTS;
+  const depositMaxCents = depositMethod === 'paypal' ? PAYPAL_MAX_CENTS : PIX_MAX_CENTS;
+  const quickDeposits =
+    depositMethod === 'paypal' ? PAYPAL_QUICK_DEPOSITS_CENTS : PIX_QUICK_DEPOSITS_CENTS;
+
+  const [withdrawMethod, setWithdrawMethod] = useState<PaymentMethod>(isBrazil ? 'pix' : 'paypal');
+  const [withdrawInput, setWithdrawInput] = useState(isBrazil ? '10,00' : '10.00');
+  const [pixKeyType, setPixKeyType] = useState<string>('CPF');
+  const [pixKey, setPixKey] = useState('');
+  const [pixHolderName, setPixHolderName] = useState('');
+  const [bankInfo, setBankInfo] = useState('');
+  const [paypalEmail, setPaypalEmail] = useState('');
+  const [hasActiveMatch, setHasActiveMatch] = useState(false);
+
+  const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'deposit' | 'bet' | 'withdraw'>('all');
+
+  const [copied, setCopied] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const loadTransactions = useCallback(async () => {
+    if (!token) return;
+    try {
+      const res = await fetch('/api/wallet/transactions', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const d = (await res.json()) as {
+          transactions?: WalletTransaction[];
+          hasActiveMatch?: boolean;
+        };
+        if (d.transactions) setTransactions(d.transactions);
+        if (typeof d.hasActiveMatch === 'boolean') setHasActiveMatch(d.hasActiveMatch);
+      }
+    } catch {
+      // ignore
+    }
+  }, [token]);
+
+  useEffect(() => {
+    if (!open) return;
+    setTab(initialTab);
+    setError(null);
+    setSuccessMsg(null);
+    setLoading(false);
+    setCopied(false);
+    loadTransactions();
+  }, [open, initialTab, loadTransactions]);
+
+  useEffect(() => {
+    const nextDefaultMethod: PaymentMethod = isBrazil ? 'pix' : 'paypal';
+    setDepositMethod(nextDefaultMethod);
+    setWithdrawMethod(nextDefaultMethod);
+    setDepositInput(nextDefaultMethod === 'paypal' ? '5.00' : '10,00');
+    setWithdrawInput(centsToInputStr(Math.max(1000, withdrawMinCents), currency));
+    setActiveDeposit(null);
+    setSavedPaymentId(null);
+    setQrDataUrl(null);
+  }, [isBrazil, currency, withdrawMinCents]);
+
+  const creditedPaymentKeysRef = useRef<Set<string>>(new Set());
+  const baselineBalanceAtDepositRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (activeDeposit && activeDeposit.status === 'pending') {
+      baselineBalanceAtDepositRef.current = user?.balanceCents ?? 0;
+    } else {
+      baselineBalanceAtDepositRef.current = null;
+    }
+    // Capture starting balance only when a new pending deposit opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDeposit?.id, activeDeposit?.status]);
+
+  // If Supabase/PayPal/Mercado Pago webhook credits balance live via WebSocket while QR is open,
+  // auto-close the modal and show "Créditos adicionados!" immediately without waiting for poll.
+  useEffect(() => {
+    if (
+      !open ||
+      tab !== 'deposit' ||
+      !user ||
+      !activeDeposit ||
+      (activeDeposit.paymentMethod !== 'pix' && activeDeposit.paymentMethod !== 'paypal') ||
+      activeDeposit.status !== 'pending' ||
+      baselineBalanceAtDepositRef.current === null
+    ) {
+      return;
+    }
+    if (user.balanceCents >= baselineBalanceAtDepositRef.current + activeDeposit.amountCents) {
+      const txId = activeDeposit.id;
+      const paymentKey = String(
+        savedPaymentId || activeDeposit.mpPaymentId || activeDeposit.paypalOrderCode || txId,
+      );
+      creditedPaymentKeysRef.current.add(paymentKey);
+      creditedPaymentKeysRef.current.add(txId);
+      setActiveDeposit(null);
+      setSavedPaymentId(null);
+      setQrDataUrl(null);
+      loadTransactions();
+      if (onPixCredited) {
+        onPixCredited('Pagamento Aprovado! Saldo carregado.', user);
+      } else {
+        playPaymentApprovedSound();
+        setSuccessMsg('Pagamento Aprovado! Saldo carregado.');
+      }
+      onClose();
+    }
+  }, [
+    open,
+    tab,
+    user,
+    activeDeposit,
+    savedPaymentId,
+    loadTransactions,
+    onPixCredited,
+    onClose,
+  ]);
+
+  useEffect(() => {
+    if (
+      !open ||
+      tab !== 'deposit' ||
+      !token ||
+      !activeDeposit ||
+      (activeDeposit.paymentMethod !== 'pix' && activeDeposit.paymentMethod !== 'paypal') ||
+      activeDeposit.status !== 'pending'
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let inFlight = false;
+    const txId = activeDeposit.id;
+    const paymentKey = String(savedPaymentId || activeDeposit.mpPaymentId || txId);
+    const paidValueCredits = Number((activeDeposit.amountCents / 100).toFixed(2));
+    let intervalId: number | null = null;
+
+    const stopPolling = () => {
+      cancelled = true;
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+
+    const applyProfileBalanceUpdate = (nextCents: number) => {
+      if (cancelled || !user) return;
+      const baselineCents = baselineBalanceAtDepositRef.current ?? user.balanceCents;
+      if (nextCents <= baselineCents) return;
+      stopPolling();
+      if (
+        creditedPaymentKeysRef.current.has(paymentKey) ||
+        creditedPaymentKeysRef.current.has(txId)
+      ) {
+        return;
+      }
+      creditedPaymentKeysRef.current.add(paymentKey);
+      creditedPaymentKeysRef.current.add(txId);
+      const updatedUser: User = {
+        ...user,
+        balanceCents: nextCents,
+        withdrawBalanceCents: nextCents,
+        saldoFichas: Math.round(nextCents / 100),
+        saldoDolar: Number((nextCents / 100).toFixed(2)),
+      };
+      setActiveDeposit(null);
+      setSavedPaymentId(null);
+      setQrDataUrl(null);
+      onUserUpdated(updatedUser);
+      loadTransactions();
+      const approvedMessage =
+        activeDeposit.paymentMethod === 'paypal'
+          ? 'Pagamento PayPal confirmado! Saldo atualizado.'
+          : 'Pagamento Aprovado! Saldo carregado.';
+      if (onPixCredited) {
+        onPixCredited(approvedMessage, updatedUser);
+      } else {
+        playPaymentApprovedSound();
+        setSuccessMsg(approvedMessage);
+      }
+      onClose();
+    };
+
+    const myEmailLower = (user?.email || '').trim().toLowerCase();
+
+    const checkSupabaseProfileBalance = async () => {
+      if (cancelled || !sbClient || !myEmailLower) return;
+      try {
+        const { data: profileRow, error: profileErr } = await sbClient
+          .from('profiles')
+          .select('*')
+          .eq('email', myEmailLower)
+          .maybeSingle();
+        if (profileErr || !profileRow || cancelled) return;
+        const nextCents = extractProfileBalanceCents(profileRow as Record<string, unknown>);
+        if (nextCents !== null) {
+          applyProfileBalanceUpdate(nextCents);
+        }
+      } catch {
+        // ignore transient Supabase read failure
+      }
+    };
+
+    const checkPaymentStatus = async () => {
+      if (cancelled || inFlight) return;
+      if (creditedPaymentKeysRef.current.has(paymentKey) || creditedPaymentKeysRef.current.has(txId)) {
+        stopPolling();
+        return;
+      }
+      inFlight = true;
+      try {
+        await checkSupabaseProfileBalance();
+        if (cancelled) return;
+
+        const res = await fetch(`/api/wallet/deposit/status/${encodeURIComponent(txId)}`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          status?: string;
+          paid?: boolean;
+          transaction?: WalletTransaction;
+          user?: User;
+        };
+        if (cancelled) return;
+        if (data.status === 'approved' && data.paid && data.transaction && data.user) {
+          // Stop polling immediately and guarantee 1x credit only
+          stopPolling();
+          if (
+            creditedPaymentKeysRef.current.has(paymentKey) ||
+            creditedPaymentKeysRef.current.has(txId)
+          ) {
+            return;
+          }
+          creditedPaymentKeysRef.current.add(paymentKey);
+          creditedPaymentKeysRef.current.add(txId);
+
+          // Increment `creditos` once in Firebase Firestore (`users/{uid}`)
+          const valorCreditos =
+            data.transaction.amountCents > 0
+              ? Number((data.transaction.amountCents / 100).toFixed(2))
+              : paidValueCredits;
+          await creditPixInFirestoreOnce({
+            paymentId: paymentKey,
+            valorCreditos,
+          });
+
+          // Update balance live, show confirmation, and auto-close the modal
+          setActiveDeposit(null);
+          setSavedPaymentId(null);
+          setQrDataUrl(null);
+          onUserUpdated(data.user);
+          loadTransactions();
+          const approvedMessage =
+            activeDeposit.paymentMethod === 'paypal'
+              ? 'Pagamento PayPal confirmado! Saldo atualizado.'
+              : 'Pagamento Aprovado! Saldo carregado.';
+          if (onPixCredited) {
+            onPixCredited(approvedMessage, data.user);
+          } else {
+            playPaymentApprovedSound();
+            setSuccessMsg(approvedMessage);
+          }
+          onClose();
+        }
+      } catch {
+        // ignore transient polling failure
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    intervalId = window.setInterval(() => {
+      void checkPaymentStatus();
+    }, 4000);
+
+    const handleReturnFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      void checkPaymentStatus();
+    };
+    window.addEventListener('focus', handleReturnFocus);
+    document.addEventListener('visibilitychange', handleReturnFocus);
+
+    // Escuta em tempo real via Supabase Realtime:
+    // 1) tabela `profiles` (UPDATE filtrado pelo email do jogador logado -> saldo atualizado via webhook)
+    // 2) tabela `pagamentos` (complementar)
+    let realtimeChannel = null;
+    if (sbClient) {
+      const ch = sbClient.channel(`checkout-pay-${txId}`);
+      if (myEmailLower) {
+        ch.on(
+          'postgres_changes',
+          { event: 'UPDATE', schema: 'public', table: 'profiles', filter: `email=eq.${myEmailLower}` },
+          (payload) => {
+            if (cancelled || !user) return;
+            const row = (payload.new || {}) as Record<string, unknown>;
+            const nextCents = extractProfileBalanceCents(row);
+            if (nextCents !== null) {
+              applyProfileBalanceUpdate(nextCents);
+            }
+          },
+        );
+      }
+      ch.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'pagamentos' },
+        (payload) => {
+          if (cancelled) return;
+          const row = (payload.new || {}) as Record<string, unknown>;
+          const rowPayId = String(row.payment_id ?? row.external_reference ?? row.id ?? '').trim();
+          const rowStatus = String(row.status ?? '').trim().toLowerCase();
+          const matchesOrder =
+            rowPayId === paymentKey ||
+            rowPayId === txId ||
+            (activeDeposit.paypalOrderCode && rowPayId === activeDeposit.paypalOrderCode);
+          if (
+            matchesOrder &&
+            (rowStatus === 'approved' || rowStatus === 'paid' || rowStatus === 'completed' || rowStatus === 'pago')
+          ) {
+            void checkPaymentStatus();
+          }
+        },
+      );
+      realtimeChannel = ch.subscribe();
+    }
+
+    return () => {
+      stopPolling();
+      window.removeEventListener('focus', handleReturnFocus);
+      document.removeEventListener('visibilitychange', handleReturnFocus);
+      if (realtimeChannel && sbClient) {
+        void sbClient.removeChannel(realtimeChannel);
+      }
+    };
+  }, [
+    open,
+    tab,
+    token,
+    user,
+    sbClient,
+    activeDeposit,
+    savedPaymentId,
+    onUserUpdated,
+    onPixCredited,
+    onClose,
+    loadTransactions,
+  ]);
+
+  // Also automatically check recent pending Pix deposits when viewing the wallet/history
+  useEffect(() => {
+    if (!open || !token || transactions.length === 0) return;
+    const activeId = activeDeposit?.id;
+    const activeMpId = activeDeposit?.mpPaymentId || savedPaymentId;
+    const pendingPix = transactions
+      .filter(
+        (tx) =>
+          tx.type === 'deposit' &&
+          tx.status === 'pending' &&
+          tx.paymentMethod === 'pix' &&
+          tx.id !== activeId &&
+          (!activeMpId || tx.mpPaymentId !== activeMpId),
+      )
+      .slice(0, 3);
+    if (pendingPix.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      let anyUpdated = false;
+      for (const tx of pendingPix) {
+        if (cancelled) return;
+        const ref = String(tx.mpPaymentId || tx.id);
+        if (creditedPaymentKeysRef.current.has(ref) || creditedPaymentKeysRef.current.has(tx.id)) {
+          continue;
+        }
+        try {
+          const res = await fetch(`/api/wallet/deposit/status/${encodeURIComponent(ref)}`, {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: 'no-store',
+          });
+          if (!res.ok || cancelled) continue;
+          const data = (await res.json()) as {
+            status?: string;
+            paid?: boolean;
+            user?: User;
+          };
+          if (data.status === 'approved' && data.paid && data.user) {
+            if (
+              !creditedPaymentKeysRef.current.has(ref) &&
+              !creditedPaymentKeysRef.current.has(tx.id)
+            ) {
+              creditedPaymentKeysRef.current.add(ref);
+              creditedPaymentKeysRef.current.add(tx.id);
+              await creditPixInFirestoreOnce({
+                paymentId: ref,
+                valorCreditos: Number((tx.amountCents / 100).toFixed(2)),
+              });
+            }
+            onUserUpdated(data.user);
+            anyUpdated = true;
+          } else if (data.status === 'rejected') {
+            anyUpdated = true;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (anyUpdated && !cancelled) {
+        void loadTransactions();
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tab, token, transactions, activeDeposit, savedPaymentId, onUserUpdated, loadTransactions]);
+
+  if (!open) return null;
+
+  async function handleGeneratePixClick() {
+    if (loading) return;
+    if (!token || !user) {
+      onClose();
+      onRequireLogin();
+      return;
+    }
+    const amountCents = parseMoneyInputToCents(depositInput);
+    if (amountCents < PIX_MIN_CENTS) {
+      setError('Valor mínimo R$ 2,00.');
+      return;
+    }
+    if (amountCents > PIX_MAX_CENTS) {
+      setError(
+        `A recarga via Pix deve ser entre ${formatDepositMethodAmount(PIX_MIN_CENTS, 'pix')} e ${formatDepositMethodAmount(PIX_MAX_CENTS, 'pix')}.`,
+      );
+      return;
+    }
+
+    setError(null);
+    setSuccessMsg(null);
+    setActiveDeposit(null);
+    setSavedPaymentId(null);
+    setQrDataUrl(null);
+    setCopied(false);
+    setLoading(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 25000);
+    try {
+      const brlCents = amountCents;
+      const valor = Number((brlCents / 100).toFixed(2));
+      const CRIAR_PIX_URL = 'https://iprwsdaoioolygztjdzb.supabase.co/functions/v1/criar-pix';
+
+      const response = await fetch(CRIAR_PIX_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: user?.email,
+          valor: Number(valor),
+          fichas: Number(valor),
+        }),
+        signal: controller.signal,
+      });
+
+      const rawText = await response.text();
+      let parsedFn: Record<string, unknown> | null = null;
+      try {
+        parsedFn = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
+      } catch {
+        parsedFn = null;
+      }
+
+      if (!response.ok || !parsedFn) {
+        console.error('[criar-pix] Erro na resposta:', response.status, response.url, rawText);
+        const exactErrorText = rawText.trim()
+          ? `Edge Function criar-pix (HTTP ${response.status}): ${rawText.trim()}`
+          : `Edge Function criar-pix (HTTP ${response.status})`;
+        throw new Error(exactErrorText);
+      }
+
+      const poi = parsedFn.point_of_interaction as
+        | { transaction_data?: { qr_code_base64?: unknown; qr_code?: unknown } }
+        | undefined;
+
+      const rawQrBase64 =
+        (typeof parsedFn.qr_code_base64 === 'string' && parsedFn.qr_code_base64.trim()) ||
+        (typeof poi?.transaction_data?.qr_code_base64 === 'string' &&
+          poi.transaction_data.qr_code_base64.trim()) ||
+        '';
+      const rawCopyCode =
+        (typeof parsedFn.qr_code === 'string' && parsedFn.qr_code.trim()) ||
+        (typeof parsedFn.copia_e_cola === 'string' && parsedFn.copia_e_cola.trim()) ||
+        (typeof poi?.transaction_data?.qr_code === 'string' &&
+          poi.transaction_data.qr_code.trim()) ||
+        '';
+
+      if (!rawQrBase64 && !rawCopyCode) {
+        console.error('[criar-pix] Resposta sem QR Code:', response.status, response.url, rawText);
+        throw new Error(rawText.trim() || 'Resposta sem qr_code_base64 nem qr_code.');
+      }
+
+      const resolvedQrImg = rawQrBase64
+        ? rawQrBase64.startsWith('data:image/')
+          ? rawQrBase64
+          : `data:image/png;base64,${rawQrBase64}`
+        : '';
+      const rawPayId =
+        parsedFn.id ?? parsedFn.payment_id ?? parsedFn.paymentId ?? parsedFn.txid;
+      const paymentIdStr =
+        typeof rawPayId === 'string' || typeof rawPayId === 'number'
+          ? String(rawPayId).trim()
+          : String(Date.now());
+
+      const nextTx: WalletTransaction = {
+        id: paymentIdStr,
+        userId: user.id,
+        userName: user.name,
+        type: 'deposit',
+        amountCents: brlCents,
+        displayCurrency: 'BRL',
+        displayAmountCents: brlCents,
+        status: 'pending',
+        paymentMethod: 'pix',
+        description: `Recarga via Pix (${formatDepositMethodAmount(brlCents, 'pix')})`,
+        pixCode: rawCopyCode,
+        mpPaymentId: paymentIdStr,
+        createdAt: new Date().toISOString(),
+      };
+
+      setSavedPaymentId(paymentIdStr);
+      setQrGenerationNonce((prev) => prev + 1);
+      setActiveDeposit(nextTx);
+      setQrDataUrl(resolvedQrImg);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setError('Tempo esgotado ao gerar o QR Code Pix. Tente novamente.');
+      } else {
+        const techMsg = err instanceof Error ? err.message : String(err);
+        setError(techMsg || 'Falha de conexão ao gerar o Pix.');
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      setLoading(false);
+    }
+  }
+
+  async function handleGeneratePayPalClick() {
+    if (loading) return;
+    if (!token || !user) {
+      onClose();
+      onRequireLogin();
+      return;
+    }
+    const amountCents = parseMoneyInputToCents(depositInput);
+    if (amountCents < PAYPAL_MIN_CENTS) {
+      setError('Valor mínimo US$ 2.00');
+      return;
+    }
+    if (amountCents > PAYPAL_MAX_CENTS) {
+      setError(
+        `A recarga via PayPal deve ser entre US$ 2.00 e ${formatDepositMethodAmount(PAYPAL_MAX_CENTS, 'paypal')}.`,
+      );
+      return;
+    }
+
+    setError(null);
+    setSuccessMsg(null);
+    setActiveDeposit(null);
+    setSavedPaymentId(null);
+    setQrDataUrl(null);
+    setCopied(false);
+    setLoading(true);
+
+    try {
+      const usdCents = amountCents;
+      const usdToBrlRate = currencyRate > 1 ? currencyRate : 5.5;
+      const brlCents = Math.max(200, Math.round(usdCents * usdToBrlRate));
+      const valor = Number((usdCents / 100).toFixed(2));
+
+      const payloadBody = {
+        valor,
+        moeda: 'USD',
+        currency_code: 'USD',
+        return_url: window.location.origin,
+        email: user?.email,
+      };
+
+      const extractEdgeErrorDetail = async (errObj: { message?: string; context?: unknown }): Promise<string> => {
+        let rawDetail = errObj.message || 'Erro ao criar pagamento no PayPal.';
+        const ctx = errObj.context;
+        if (ctx && typeof ctx === 'object' && 'text' in ctx && typeof (ctx as Response).text === 'function') {
+          try {
+            const bodyText = await (ctx as Response).text();
+            if (bodyText.trim()) {
+              rawDetail = bodyText.trim();
+            }
+          } catch {
+            // keep default error message
+          }
+        }
+        try {
+          const parsedErr = JSON.parse(rawDetail) as { error?: unknown; message?: unknown };
+          if (typeof parsedErr?.error === 'string' && parsedErr.error.trim()) {
+            return parsedErr.error.trim();
+          }
+          if (typeof parsedErr?.message === 'string' && parsedErr.message.trim()) {
+            return parsedErr.message.trim();
+          }
+        } catch {
+          // plain text error
+        }
+        return rawDetail;
+      };
+
+      const resolveBearerToken = async (forceRefresh = false): Promise<string | null> => {
+        if (!forceRefresh) {
+          try {
+            const { data } = await supabase.auth.getSession();
+            if (data.session?.access_token) {
+              return data.session.access_token;
+            }
+          } catch {
+            // fallback to prop token
+          }
+          if (token && token.trim()) {
+            return token.trim();
+          }
+        }
+
+        // Try refreshing via Supabase client first
+        try {
+          const { data } = await supabase.auth.refreshSession();
+          if (data.session?.access_token) {
+            return data.session.access_token;
+          }
+        } catch {
+          // fallback to server refresh route
+        }
+
+        if (refreshToken && refreshToken.trim()) {
+          try {
+            const refRes = await fetch('/api/auth/refresh', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ refresh_token: refreshToken.trim() }),
+            });
+            if (refRes.ok) {
+              const refData = (await refRes.json()) as {
+                token?: string;
+                session?: { access_token?: string; refresh_token?: string };
+              };
+              const freshAccess = refData.session?.access_token || refData.token || null;
+              if (freshAccess && refData.session?.refresh_token) {
+                void supabase.auth
+                  .setSession({
+                    access_token: freshAccess,
+                    refresh_token: refData.session.refresh_token,
+                  })
+                  .catch(() => {});
+              }
+              if (freshAccess) return freshAccess;
+            }
+          } catch {
+            // ignore
+          }
+        }
+        return null;
+      };
+
+      let activeAccessToken = await resolveBearerToken(false);
+      if (!activeAccessToken) {
+        onClose();
+        onRequireLogin();
+        return;
+      }
+
+      const invokeCriarPayPal = (accessToken: string) =>
+        supabase.functions.invoke('criar-paypal-', {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: payloadBody,
+        });
+
+      let { data: fnData, error: fnError } = await invokeCriarPayPal(activeAccessToken);
+
+      if (fnError) {
+        let detail = await extractEdgeErrorDetail(fnError as { message?: string; context?: unknown });
+        const lowerDetail = detail.toLowerCase();
+        const isAuthRejection =
+          lowerDetail.includes('não autenticado') ||
+          lowerDetail.includes('nao autenticado') ||
+          lowerDetail.includes('unauthorized') ||
+          lowerDetail.includes('jwt') ||
+          lowerDetail.includes('token');
+
+        if (isAuthRejection) {
+          const refreshedToken = await resolveBearerToken(true);
+          if (refreshedToken && refreshedToken !== activeAccessToken) {
+            activeAccessToken = refreshedToken;
+            const retryRes = await invokeCriarPayPal(activeAccessToken);
+            fnData = retryRes.data;
+            fnError = retryRes.error;
+            if (fnError) {
+              detail = await extractEdgeErrorDetail(
+                fnError as { message?: string; context?: unknown },
+              );
+            }
+          }
+        }
+
+        if (fnError) {
+          const isMalformedPayPalHost =
+            detail.includes('.api-m.paypal.com') || detail.toLowerCase().includes('empty label found in fqdn');
+          if (isMalformedPayPalHost) {
+            console.warn('[criar-paypal-] Host PayPal inválido na Edge Function:', detail);
+            throw new Error(
+              "Erro de configuração na Edge Function 'criar-paypal-' no Supabase: a URL base está gerando '.api-m.paypal.com' (com ponto no início). Ajuste a URL na função do Supabase para 'https://api-m.paypal.com' e publique novamente.",
+            );
+          }
+          console.error('[criar-paypal-] Erro na Edge Function:', fnError, detail);
+          throw new Error(`PayPal: ${detail}`);
+        }
+      }
+
+      const parsedFn = (
+        typeof fnData === 'string'
+          ? (() => {
+              try {
+                return JSON.parse(fnData) as Record<string, unknown>;
+              } catch {
+                return null;
+              }
+            })()
+          : fnData && typeof fnData === 'object'
+            ? (fnData as Record<string, unknown>)
+            : null
+      );
+
+      if (!parsedFn) {
+        throw new Error('Resposta vazia ou inválida da função criar-paypal-.');
+      }
+
+      if (typeof parsedFn.error === 'string' && parsedFn.error.trim()) {
+        throw new Error(`PayPal: ${parsedFn.error.trim()}`);
+      }
+
+      let approveUrl =
+        (typeof parsedFn.approve_url === 'string' && parsedFn.approve_url.trim()) ||
+        (typeof parsedFn.approveUrl === 'string' && parsedFn.approveUrl.trim()) ||
+        (typeof parsedFn.checkoutUrl === 'string' && parsedFn.checkoutUrl.trim()) ||
+        (typeof parsedFn.checkout_url === 'string' && parsedFn.checkout_url.trim()) ||
+        (typeof parsedFn.url === 'string' && parsedFn.url.trim()) ||
+        '';
+
+      if (!approveUrl && Array.isArray(parsedFn.links)) {
+        const approveLink = (parsedFn.links as Array<Record<string, unknown>>).find(
+          (l) =>
+            l &&
+            typeof l.href === 'string' &&
+            (l.rel === 'approve' || l.rel === 'payer-action'),
+        );
+        if (approveLink && typeof approveLink.href === 'string') {
+          approveUrl = approveLink.href.trim();
+        }
+      }
+
+      if (!approveUrl || !isSafePayPalCheckoutUrl(approveUrl)) {
+        console.error('[criar-paypal-] approve_url inválido ou ausente:', parsedFn);
+        throw new Error(
+          'A função criar-paypal- não retornou um link approve_url válido do PayPal.',
+        );
+      }
+
+      const rawQr =
+        (typeof parsedFn.qr_code_base64 === 'string' && parsedFn.qr_code_base64.trim()) ||
+        (typeof parsedFn.qrDataUrl === 'string' && parsedFn.qrDataUrl.trim()) ||
+        '';
+
+      let resolvedQr = rawQr
+        ? rawQr.startsWith('data:image/')
+          ? rawQr
+          : `data:image/png;base64,${rawQr}`
+        : '';
+
+      if (!resolvedQr) {
+        resolvedQr = await QRCode.toDataURL(approveUrl, {
+          width: 240,
+          margin: 2,
+          errorCorrectionLevel: 'M',
+        });
+      }
+
+      const rawOrderId =
+        parsedFn.id ?? parsedFn.order_id ?? parsedFn.orderId ?? parsedFn.paypal_order_id;
+      const orderIdStr =
+        typeof rawOrderId === 'string' || typeof rawOrderId === 'number'
+          ? String(rawOrderId).trim()
+          : `PP-${Date.now()}`;
+
+      const nextTx: WalletTransaction = {
+        id: orderIdStr,
+        userId: user.id,
+        userName: user.name,
+        type: 'deposit',
+        amountCents: brlCents,
+        displayCurrency: 'USD',
+        displayAmountCents: usdCents,
+        status: 'pending',
+        paymentMethod: 'paypal',
+        description: `Recarga via PayPal (${formatDepositMethodAmount(usdCents, 'paypal')})`,
+        checkoutUrl: approveUrl,
+        paypalOrderCode: orderIdStr,
+        createdAt: new Date().toISOString(),
+      };
+
+      setSavedPaymentId(orderIdStr);
+      setQrGenerationNonce((prev) => prev + 1);
+      setActiveDeposit(nextTx);
+      setQrDataUrl(resolvedQr);
+    } catch (err) {
+      const techMsg = err instanceof Error ? err.message : String(err);
+      setError(techMsg || 'Falha de conexão ao gerar pagamento PayPal.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleCreateDeposit(e: React.FormEvent) {
+    e.preventDefault();
+    if (depositMethod === 'pix') {
+      await handleGeneratePixClick();
+      return;
+    }
+    await handleGeneratePayPalClick();
+  }
+
+  async function handleWithdrawSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token || !user) {
+      onClose();
+      onRequireLogin();
+      return;
+    }
+    if (user.ban?.active) {
+      setError('Conta suspensa por violação das regras. Saques bloqueados.');
+      return;
+    }
+    if (hasActiveMatch) {
+      setError('Você não pode sacar enquanto tiver uma partida em andamento. Finalize a partida primeiro.');
+      return;
+    }
+    const amountCents = parseMoneyInputToCents(withdrawInput);
+    if (amountCents < withdrawMinCents || amountCents > withdrawMaxCents) {
+      setError(
+        `O saque deve ser entre ${formatNative(withdrawMinCents)} e ${formatNative(withdrawMaxCents)}.`,
+      );
+      return;
+    }
+    if (withdrawMethod === 'pix') {
+      if (!pixKeyType.trim()) {
+        setError('Selecione o tipo da chave Pix ou dados bancários.');
+        return;
+      }
+      if (pixKey.trim().length < 5) {
+        setError('Informe sua chave Pix completa e válida.');
+        return;
+      }
+      if (pixHolderName.trim().length < 3) {
+        setError('Informe o nome completo do dono da chave Pix.');
+        return;
+      }
+      if (pixKeyType === 'Dados Bancários' && bankInfo.trim().length < 5) {
+        setError('Informe os dados bancários (Banco, Agência e Conta).');
+        return;
+      }
+    }
+    if (withdrawMethod === 'paypal' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(paypalEmail.trim())) {
+      setError('Informe um e-mail do PayPal válido.');
+      return;
+    }
+
+    setError(null);
+    setSuccessMsg(null);
+    setLoading(true);
+    try {
+      const res = await fetch('/api/wallet/withdraw/request', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          amountCents,
+          currency,
+          paymentMethod: withdrawMethod,
+          pixKeyType: withdrawMethod === 'pix' ? pixKeyType.trim() : undefined,
+          pixKey: withdrawMethod === 'pix' ? pixKey.trim() : undefined,
+          pixHolderName: withdrawMethod === 'pix' ? pixHolderName.trim() : undefined,
+          bankInfo: withdrawMethod === 'pix' && bankInfo.trim() ? bankInfo.trim() : undefined,
+          paypalEmail: withdrawMethod === 'paypal' ? paypalEmail.trim() : undefined,
+        }),
+      });
+      const data = (await res.json()) as {
+        transaction?: WalletTransaction;
+        user?: User;
+        autoApproved?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.transaction || !data.user) {
+        setError(data.error || 'Erro ao solicitar saque.');
+        return;
+      }
+      onUserUpdated(data.user);
+      setPixKey('');
+      setPixHolderName('');
+      setBankInfo('');
+      setPaypalEmail('');
+      const reqLabel =
+        data.transaction.displayCurrency && data.transaction.displayAmountCents
+          ? formatNativeCurrency(data.transaction.displayAmountCents, data.transaction.displayCurrency)
+          : formatMoney(data.transaction.amountCents);
+      setSuccessMsg(
+        `Saque de ${reqLabel} solicitado! Valor descontado do saldo e enviado com status PENDENTE para aprovação.`,
+      );
+      loadTransactions();
+    } catch {
+      setError('Falha ao enviar solicitação de saque.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleCopyCode() {
+    const copyVal =
+      activeDeposit?.pixCode || activeDeposit?.checkoutUrl || activeDeposit?.paypalOrderCode;
+    if (!copyVal) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(copyVal);
+      } else {
+        throw new Error('Clipboard API unavailable');
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = copyVal;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        setCopied(ok);
+        if (ok) setTimeout(() => setCopied(false), 2000);
+      } catch {
+        setCopied(false);
+      }
+    }
+  }
+
+  const filteredTx = transactions.filter((t) => {
+    if (historyFilter === 'all') return true;
+    if (historyFilter === 'deposit') return t.type === 'deposit';
+    if (historyFilter === 'withdraw') return t.type === 'withdraw';
+    return t.type === 'bet' || t.type === 'bet_win' || t.type === 'bet_refund';
+  });
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-x-hidden bg-black/85 p-2 sm:p-4">
+      <div className="box-border max-h-[92vh] w-full max-w-[100vw] overflow-x-hidden overflow-y-auto rounded-xl border border-zinc-800 bg-[#0D0D0F] p-4 shadow-2xl sm:max-w-2xl sm:p-6">
+        <div className="flex min-w-0 items-start justify-between gap-2 border-b border-zinc-800 pb-3.5 sm:pb-4">
+          <div className="min-w-0 flex-1">
+            <h2 className="font-display text-lg leading-tight font-bold tracking-wide break-words text-white uppercase sm:text-2xl">
+              {t('wallet.title', { currency: currencyLabel })}
+            </h2>
+            <p className="mt-1 text-[11px] leading-snug break-words text-zinc-400 sm:text-xs">
+              Pix em Real (Mín. R$ 2,00) · PayPal em Dólar (Mín. US$ 2.00) ·{' '}
+              {t('wallet.tabWithdraw')} ({formatNative(withdrawMinCents)} - {formatNative(withdrawMaxCents)})
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar carteira"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-white sm:h-10 sm:w-10"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Unified SALDO Banner */}
+        <div className="mt-4 flex min-w-0 flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-950 p-3 sm:flex-row sm:items-center sm:justify-between sm:px-4 sm:py-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#FACC15]/15 text-[#FACC15]">
+              <Wallet className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10px] font-bold tracking-wider break-words text-[#FACC15] uppercase sm:text-[11px]">
+                SALDO
+              </div>
+              <div className="font-mono-num text-xl font-extrabold break-words text-white sm:text-2xl">
+                {user ? formatMoney(Math.max(0, user.balanceCents || 0)) : formatNative(0)}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+            {user && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('withdraw');
+                  setError(null);
+                  setSuccessMsg(null);
+                  loadTransactions();
+                }}
+                className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#FACC15] px-4 py-2 text-xs font-extrabold text-black uppercase transition-colors hover:bg-[#EAB308] sm:w-auto"
+              >
+                <ArrowUpCircle className="h-4 w-4 shrink-0" />
+                <span>Sacar</span>
+              </button>
+            )}
+
+            <a
+              href={WHATSAPP_SUPPORT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#25D366] px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-[#20BD5A] sm:w-auto"
+            >
+              <WhatsAppIcon className="h-4 w-4 shrink-0" />
+              <span className="break-words">{t('nav.support')}</span>
+            </a>
+
+            {!user && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onRequireLogin();
+                }}
+                className="min-h-[40px] w-full rounded-lg bg-[#FACC15] px-4 py-2 text-xs font-bold text-black hover:bg-[#EAB308] sm:w-auto"
+              >
+                {t('invite.loginCta')}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Wallet Navigation Tabs (internal horizontal scroll if needed, never overflows modal) */}
+        <div className="mt-4 flex w-full max-w-full gap-1 overflow-x-auto rounded-lg bg-zinc-900 p-1">
+          <button
+            type="button"
+            onClick={() => {
+              setTab('deposit');
+              setError(null);
+              setSuccessMsg(null);
+            }}
+            className={`flex min-h-[40px] min-w-fit flex-1 shrink-0 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-semibold whitespace-nowrap transition-colors sm:px-3 ${
+              tab === 'deposit' ? 'bg-[#FACC15] text-black' : 'text-zinc-300 hover:text-white'
+            }`}
+          >
+            <ArrowDownCircle className="h-3.5 w-3.5 shrink-0" />
+            <span>{t('wallet.tabDeposit')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('withdraw');
+              setError(null);
+              setSuccessMsg(null);
+            }}
+            className={`flex min-h-[40px] min-w-fit flex-1 shrink-0 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-semibold whitespace-nowrap transition-colors sm:px-3 ${
+              tab === 'withdraw' ? 'bg-[#FACC15] text-black' : 'text-zinc-300 hover:text-white'
+            }`}
+          >
+            <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
+            <span>{t('wallet.tabWithdraw')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('history');
+              setError(null);
+              setSuccessMsg(null);
+              loadTransactions();
+            }}
+            className={`flex min-h-[40px] min-w-fit flex-1 shrink-0 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-semibold whitespace-nowrap transition-colors sm:px-3 ${
+              tab === 'history' ? 'bg-[#FACC15] text-black' : 'text-zinc-300 hover:text-white'
+            }`}
+          >
+            <History className="h-3.5 w-3.5 shrink-0" />
+            <span>{t('wallet.tabHistory')}</span>
+          </button>
+        </div>
+
+        {error && (
+          <div className="mt-4 rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs whitespace-pre-wrap break-words select-text text-red-300">
+            {error}
+          </div>
+        )}
+
+        {successMsg && (
+          <div className="mt-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium break-words text-emerald-300">
+            {successMsg}
+          </div>
+        )}
+
+        {/* TAB 1: RECARGA (PIX OU PAYPAL) */}
+        {tab === 'deposit' && (
+          <div className="mt-5">
+            <form onSubmit={handleCreateDeposit} className="space-y-4">
+              <div>
+                <div className="text-xs font-semibold text-zinc-300">{t('wallet.chooseMethod')}</div>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDepositMethod('pix');
+                      setDepositInput('10,00');
+                      setActiveDeposit(null);
+                      setQrDataUrl(null);
+                      setError(null);
+                    }}
+                    className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg border px-3 text-xs font-bold transition-colors ${
+                      depositMethod === 'pix'
+                        ? 'border-[#FACC15] bg-[#FACC15] text-black'
+                        : 'border-zinc-800 bg-zinc-950 text-white hover:border-zinc-700'
+                    }`}
+                  >
+                    <QrCode className="h-4 w-4" />
+                    <span>Pix (R$)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDepositMethod('paypal');
+                      setDepositInput('5.00');
+                      setActiveDeposit(null);
+                      setQrDataUrl(null);
+                      setError(null);
+                    }}
+                    className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg border px-3 text-xs font-bold transition-colors ${
+                      depositMethod === 'paypal'
+                        ? 'border-[#FACC15] bg-[#FACC15] text-black'
+                        : 'border-zinc-800 bg-zinc-950 text-white hover:border-zinc-700'
+                    }`}
+                  >
+                    <CreditCard className="h-4 w-4" />
+                    <span>PayPal (US$)</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs font-semibold text-zinc-300">
+                  {t('wallet.quickValues')} ({depositMethod === 'paypal' ? 'Dólar · US$' : 'Real · R$'})
+                </div>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {quickDeposits.map((cents) => (
+                    <button
+                      key={`${depositMethod}-${cents}`}
+                      type="button"
+                      onClick={() => {
+                        setDepositInput(centsToInputStr(cents, depositCurrency));
+                        setActiveDeposit(null);
+                        setQrDataUrl(null);
+                        setError(null);
+                      }}
+                      className="font-mono-num min-h-[38px] rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs font-semibold text-white hover:border-[#FACC15] hover:text-[#FACC15]"
+                    >
+                      {formatQuickDepositButtonLabel(cents, depositMethod)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-300" htmlFor="deposit-amount">
+                  {depositMethod === 'paypal'
+                    ? `Valor em Dólar (US$) · Mín. US$ 2.00 · Máx. ${formatDepositMethodAmount(depositMaxCents, 'paypal')}`
+                    : `Valor em Real (R$) · Mín. R$ 2,00 · Máx. ${formatDepositMethodAmount(depositMaxCents, 'pix')}`}
+                </label>
+                <div className="relative mt-1.5">
+                  <span className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-sm font-bold text-[#FACC15]">
+                    {depositSymbol}
+                  </span>
+                  <input
+                    id="deposit-amount"
+                    type="text"
+                    inputMode="decimal"
+                    value={depositInput}
+                    onChange={(e) => {
+                      setDepositInput(e.target.value);
+                      setActiveDeposit(null);
+                      setQrDataUrl(null);
+                    }}
+                    placeholder={depositMethod === 'paypal' ? '2.00' : '10,00'}
+                    className="font-mono-num w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2.5 pr-4 pl-12 text-base font-bold text-white focus:border-[#FACC15] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <button
+                type={depositMethod === 'pix' ? 'button' : 'submit'}
+                onClick={depositMethod === 'pix' ? () => void handleGeneratePixClick() : undefined}
+                disabled={loading}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#FACC15] px-4 py-2.5 text-sm font-bold text-black hover:bg-[#EAB308] disabled:opacity-60"
+              >
+                {depositMethod === 'pix' ? <QrCode className="h-4 w-4" /> : <CreditCard className="h-4 w-4" />}
+                <span>
+                  {loading
+                    ? t('wallet.generatingPay')
+                    : depositMethod === 'pix'
+                      ? t('wallet.generatePixBtn')
+                      : t('wallet.generatePaypalBtn')}
+                </span>
+              </button>
+            </form>
+
+            {activeDeposit && (qrDataUrl || activeDeposit.pixCode || activeDeposit.checkoutUrl) && (
+              <div className="mt-5 min-w-0 rounded-xl border border-zinc-800 bg-zinc-950 p-3.5 sm:p-4">
+                <div className="flex min-w-0 flex-col items-center gap-4 sm:flex-row">
+                  {qrDataUrl && (
+                    <div className="shrink-0 overflow-hidden rounded-lg bg-white p-2.5">
+                      <img
+                        key={`${activeDeposit.id}-${qrGenerationNonce}`}
+                        src={qrDataUrl}
+                        alt={
+                          activeDeposit.paymentMethod === 'paypal'
+                            ? 'QR Code PayPal REIS DA DAMA'
+                            : 'QR Code Pix REIS DA DAMA'
+                        }
+                        className="h-40 w-40 max-w-full"
+                        referrerPolicy="no-referrer"
+                      />
+                    </div>
+                  )}
+                  <div className="w-full min-w-0 flex-1 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="min-w-0 break-all text-zinc-400">
+                        {activeDeposit.paymentMethod === 'paypal' ? 'Checkout PayPal' : 'Checkout Pix'} ·{' '}
+                        {savedPaymentId || activeDeposit.id}
+                      </span>
+                      <span className="font-mono tabular-nums shrink-0 text-base font-bold text-[#FACC15]">
+                        {activeDeposit.paymentMethod === 'paypal'
+                          ? formatDepositMethodAmount(
+                              activeDeposit.displayAmountCents ?? activeDeposit.amountCents,
+                              'paypal',
+                            )
+                          : formatDepositMethodAmount(
+                              activeDeposit.displayAmountCents ?? activeDeposit.amountCents,
+                              'pix',
+                            )}
+                      </span>
+                    </div>
+
+                    {activeDeposit.status !== 'paid' && (
+                      <div className="text-xs font-semibold text-[#FACC15]">
+                        {t('wallet.waitingPayment')} · Liberação automática em tempo real
+                      </div>
+                    )}
+
+                    <div className="max-h-24 overflow-y-auto rounded-lg border border-zinc-800 bg-black p-2.5 font-mono text-[11px] break-all text-zinc-300">
+                      {activeDeposit.paymentMethod === 'paypal'
+                        ? activeDeposit.checkoutUrl ||
+                          `Pedido PayPal: ${activeDeposit.paypalOrderCode}`
+                        : activeDeposit.pixCode}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCopyCode}
+                        className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-white hover:bg-zinc-800 sm:w-auto"
+                      >
+                        {copied ? <Check className="h-3.5 w-3.5 shrink-0 text-[#FACC15]" /> : <Copy className="h-3.5 w-3.5 shrink-0" />}
+                        <span className="whitespace-nowrap">
+                          {copied
+                            ? t('wallet.copiedBtn')
+                            : activeDeposit.paymentMethod === 'paypal'
+                              ? 'Copiar Link PayPal'
+                              : t('wallet.copyPixBtn')}
+                        </span>
+                      </button>
+                      {activeDeposit.paymentMethod === 'paypal' &&
+                        isSafePayPalCheckoutUrl(activeDeposit.checkoutUrl) && (
+                          <a
+                            href={activeDeposit.checkoutUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#FACC15] px-3.5 py-2 text-xs font-bold text-black hover:bg-[#EAB308] sm:w-auto"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                            <span className="whitespace-nowrap">Pagar no PayPal</span>
+                          </a>
+                        )}
+                      {activeDeposit.status === 'paid' && (
+                        <span className="flex min-h-[40px] items-center px-2 text-xs font-bold text-emerald-400">
+                          {t('wallet.confirmedLabel')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: SAQUE (PIX OU PAYPAL) */}
+        {tab === 'withdraw' && (
+          <form onSubmit={handleWithdrawSubmit} className="mt-5 space-y-4">
+            {user?.ban?.active && (
+              <div className="rounded-lg border border-red-500/40 bg-red-500/15 px-3.5 py-2.5 text-xs font-semibold text-red-300">
+                Conta suspensa por violação das regras. Saques bloqueados.
+              </div>
+            )}
+
+            {hasActiveMatch && (
+              <div className="rounded-lg border border-[#FACC15]/40 bg-[#FACC15]/10 px-3.5 py-2.5 text-xs font-semibold text-[#FACC15]">
+                Você possui uma partida em andamento. Finalize a partida antes de solicitar um saque.
+              </div>
+            )}
+
+            <div>
+              <div className="text-xs font-semibold text-zinc-300">Escolha como receber seu saque</div>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWithdrawMethod('pix');
+                    setError(null);
+                  }}
+                  className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg border px-3 text-xs font-bold transition-colors ${
+                    withdrawMethod === 'pix'
+                      ? 'border-[#FACC15] bg-[#FACC15] text-black'
+                      : 'border-zinc-800 bg-zinc-950 text-white hover:border-zinc-700'
+                  }`}
+                >
+                  <QrCode className="h-4 w-4" />
+                  <span>Pix</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWithdrawMethod('paypal');
+                    setError(null);
+                  }}
+                  className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg border px-3 text-xs font-bold transition-colors ${
+                    withdrawMethod === 'paypal'
+                      ? 'border-[#FACC15] bg-[#FACC15] text-black'
+                      : 'border-zinc-800 bg-zinc-950 text-white hover:border-zinc-700'
+                  }`}
+                >
+                  <CreditCard className="h-4 w-4" />
+                  <span>PayPal</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-[#FACC15]/35 bg-[#FACC15]/10 px-3.5 py-2.5 text-xs break-words text-zinc-200">
+              SALDO disponível para saque:{' '}
+              <span className="font-mono-num font-extrabold text-[#FACC15]">
+                {user ? formatMoney(Math.max(0, user.balanceCents || 0)) : formatNative(0)}
+              </span>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-zinc-300" htmlFor="withdraw-amount">
+                Valor do Saque (Mín. {formatNative(withdrawMinCents)} · Máx. {formatNative(withdrawMaxCents)})
+              </label>
+              <div className="relative mt-1.5">
+                <span className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-sm font-bold text-[#FACC15]">
+                  {currencySymbol}
+                </span>
+                <input
+                  id="withdraw-amount"
+                  type="text"
+                  inputMode="decimal"
+                  value={withdrawInput}
+                  onChange={(e) => setWithdrawInput(e.target.value)}
+                  placeholder={isBrazil ? '10,00' : '10.00'}
+                  className="font-mono-num w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2.5 pr-4 pl-12 text-base font-bold text-white focus:border-[#FACC15] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {withdrawMethod === 'pix' ? (
+              <div className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-zinc-300" htmlFor="withdraw-pix-type">
+                    Tipo de Chave Pix / Recebimento *
+                  </label>
+                  <select
+                    id="withdraw-pix-type"
+                    required
+                    value={pixKeyType}
+                    onChange={(e) => setPixKeyType(e.target.value)}
+                    className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm font-semibold text-white focus:border-[#FACC15] focus:outline-none"
+                  >
+                    <option value="CPF">CPF</option>
+                    <option value="CNPJ">CNPJ</option>
+                    <option value="E-mail">E-mail</option>
+                    <option value="Telefone">Telefone (Celular)</option>
+                    <option value="Chave Aleatória">Chave Aleatória</option>
+                    <option value="Dados Bancários">Dados Bancários + Pix</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-zinc-300" htmlFor="withdraw-pix-key">
+                    Chave Pix Completa *
+                  </label>
+                  <input
+                    id="withdraw-pix-key"
+                    type="text"
+                    required
+                    minLength={5}
+                    maxLength={140}
+                    value={pixKey}
+                    onChange={(e) => setPixKey(e.target.value)}
+                    placeholder={
+                      pixKeyType === 'CPF'
+                        ? '000.000.000-00'
+                        : pixKeyType === 'E-mail'
+                          ? 'seuemail@exemplo.com'
+                          : pixKeyType === 'Telefone'
+                            ? '(11) 99999-9999'
+                            : 'Digite sua chave Pix completa'
+                    }
+                    className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder-zinc-600 focus:border-[#FACC15] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-zinc-300" htmlFor="withdraw-pix-holder">
+                    Nome do dono da chave Pix *
+                  </label>
+                  <input
+                    id="withdraw-pix-holder"
+                    type="text"
+                    required
+                    minLength={3}
+                    maxLength={120}
+                    value={pixHolderName}
+                    onChange={(e) => setPixHolderName(e.target.value)}
+                    placeholder="Nome completo do titular da conta Pix"
+                    className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder-zinc-600 focus:border-[#FACC15] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-zinc-300" htmlFor="withdraw-bank-info">
+                    Dados Bancários {pixKeyType === 'Dados Bancários' ? '(Obrigatório) *' : '(Banco / Agência / Conta — opcional)'}
+                  </label>
+                  <input
+                    id="withdraw-bank-info"
+                    type="text"
+                    required={pixKeyType === 'Dados Bancários'}
+                    maxLength={180}
+                    value={bankInfo}
+                    onChange={(e) => setBankInfo(e.target.value)}
+                    placeholder="Ex: Nubank · Ag 0001 · Conta 123456-7"
+                    className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder-zinc-600 focus:border-[#FACC15] focus:outline-none"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-medium text-zinc-300" htmlFor="withdraw-paypal-email">
+                  E-mail da conta PayPal
+                </label>
+                <input
+                  id="withdraw-paypal-email"
+                  type="email"
+                  required
+                  maxLength={140}
+                  value={paypalEmail}
+                  onChange={(e) => setPaypalEmail(e.target.value)}
+                  placeholder="seuemail@paypal.com"
+                  className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder-zinc-600 focus:border-[#FACC15] focus:outline-none"
+                />
+              </div>
+            )}
+
+            <p className="text-[11px] text-zinc-400">
+              Ao solicitar, o valor é descontado do seu saldo na hora e o pedido fica como{' '}
+              <span className="font-bold text-[#FACC15]">PENDENTE</span> até a aprovação. Se for reprovado, o valor volta automaticamente para sua carteira.
+            </p>
+
+            <button
+              type="submit"
+              disabled={loading || hasActiveMatch || Boolean(user?.ban?.active)}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#FACC15] px-4 py-2.5 text-sm font-bold text-black hover:bg-[#EAB308] disabled:opacity-50"
+            >
+              <ArrowUpCircle className="h-4 w-4" />
+              <span>
+                {loading
+                  ? 'Enviando solicitação...'
+                  : withdrawMethod === 'pix'
+                    ? 'Solicitar Saque via Pix'
+                    : 'Solicitar Saque via PayPal'}
+              </span>
+            </button>
+          </form>
+        )}
+
+        {/* TAB 3: HISTÓRICO */}
+        {tab === 'history' && (
+          <div className="mt-5">
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  ['all', 'Tudo'],
+                  ['deposit', 'Recargas'],
+                  ['bet', 'Apostas'],
+                  ['withdraw', 'Saques'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setHistoryFilter(key)}
+                  className={`min-h-[34px] rounded-md px-3 text-xs font-semibold transition-colors ${
+                    historyFilter === key
+                      ? 'bg-[#FACC15] text-black'
+                      : 'border border-zinc-800 bg-zinc-950 text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {filteredTx.length === 0 ? (
+              <div className="mt-4 rounded-lg border border-zinc-800 bg-zinc-950 p-6 text-center text-xs text-zinc-400">
+                Nenhuma movimentação encontrada para este filtro.
+              </div>
+            ) : (
+              <div className="mt-3 divide-y divide-zinc-800/80 rounded-lg border border-zinc-800 bg-zinc-950">
+                {filteredTx.map((t) => {
+                  const st = statusLabel(t.status);
+                  const isNegative = t.type === 'withdraw' || t.type === 'bet';
+                  const amountFormatted =
+                    t.displayCurrency === currency && t.displayAmountCents
+                      ? formatNative(t.displayAmountCents)
+                      : formatMoney(t.amountCents);
+                  return (
+                    <div
+                      key={t.id}
+                      className="flex min-w-0 flex-wrap items-start justify-between gap-2 px-3 py-3 text-xs sm:flex-nowrap sm:items-center sm:gap-3 sm:px-4"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5 font-semibold text-white">
+                          <span className="break-words">{typeLabel(t)}</span>
+                          <span
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-extrabold tracking-wide whitespace-nowrap uppercase ${st.badgeCls}`}
+                          >
+                            {st.text}
+                          </span>
+                        </div>
+                        <div className="mt-1 text-[11px] leading-snug break-words text-zinc-400 [overflow-wrap:anywhere]">
+                          {t.type === 'withdraw' && t.pixKey
+                            ? `${t.pixHolderName ? `Titular: ${t.pixHolderName} · ` : ''}Chave Pix: ${t.pixKey}`
+                            : t.description}
+                        </div>
+                        {t.type === 'withdraw' && t.status === 'rejected' && (
+                          <div className="mt-0.5 text-[11px] font-medium break-words text-emerald-400">
+                            Valor devolvido automaticamente ao seu saldo
+                          </div>
+                        )}
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <div
+                          className={`font-mono-num text-sm font-bold whitespace-nowrap ${
+                            isNegative ? 'text-zinc-200' : 'text-[#FACC15]'
+                          }`}
+                        >
+                          {isNegative ? '-' : '+'} {amountFormatted}
+                        </div>
+                        <div className="font-mono-num text-[10px] whitespace-nowrap text-zinc-500">
+                          {new Date(t.createdAt).toLocaleString('pt-BR', {
+                            dateStyle: 'short',
+                            timeStyle: 'short',
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
