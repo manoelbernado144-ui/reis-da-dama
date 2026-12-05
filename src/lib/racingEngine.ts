@@ -2096,7 +2096,7 @@ export class RacingEngine {
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.1;
+    this.renderer.toneMappingExposure = 1.38;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     if (!this.isSoftwareGl) {
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -2109,25 +2109,28 @@ export class RacingEngine {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x050814);
-    // Volumetric nocturnal urban fog matching midnight city horizon
-    this.scene.fog = new THREE.FogExp2(0x080d1e, 0.0025);
+    this.scene.background = new THREE.Color(0x93c5fd);
+    // Zero fog for 100% crisp, clear visibility across the entire circuit
+    this.scene.fog = null;
 
     this.camera = new THREE.PerspectiveCamera(62, width / height, 0.3, 1450);
 
-    // Procedural Nocturnal City HDRI Environment Map for realistic GTA 6 / Monaco reflections on Ferrari clearcoat & helmet
-    const nightHdri = createNightCityHdriEnvironment(this.renderer);
-    this.pmremGenerator = nightHdri.pmrem;
-    this.envRenderTarget = nightHdri.envRT;
+    // Bright Daylight HDRI Environment Map for crisp, clear PBR reflections
+    const brightHdri = createNightCityHdriEnvironment(this.renderer);
+    this.pmremGenerator = brightHdri.pmrem;
+    this.envRenderTarget = brightHdri.envRT;
     this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 1.25;
+    this.scene.environmentIntensity = 1.55;
 
-    // Night Street GP PBR 3-point & atmospheric urban lighting rig
-    const hemi = new THREE.HemisphereLight(0x527cc4, 0x0b1020, 0.72);
+    // High-clarity bright daylight lighting rig (Ambient + Hemisphere + Sun Key + Opposite Fill)
+    const ambient = new THREE.AmbientLight(0xffffff, 0.95);
+    this.scene.add(ambient);
+
+    const hemi = new THREE.HemisphereLight(0xf0f9ff, 0xcbd5e1, 1.35);
     this.scene.add(hemi);
 
-    this.sunLight = new THREE.DirectionalLight(0xb6d4ff, 1.55);
-    this.sunLight.position.set(110, 155, 85);
+    this.sunLight = new THREE.DirectionalLight(0xfffbeb, 2.5);
+    this.sunLight.position.set(110, 165, 85);
     if (!this.isSoftwareGl) {
       this.sunLight.castShadow = true;
       this.sunLight.shadow.mapSize.set(2048, 2048);
@@ -2144,15 +2147,19 @@ export class RacingEngine {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // GPU Post-Processing Pipeline: UnrealBloomPass (neon/LED/sparks/flames) + Radial Speed Motion Blur + OutputPass
+    const fillLight = new THREE.DirectionalLight(0xe0f2fe, 1.15);
+    fillLight.position.set(-100, 120, -90);
+    this.scene.add(fillLight);
+
+    // Crisp GPU Post-Processing Pipeline (subtle clean bloom + speed blur + OutputPass)
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       const bloomPass = new UnrealBloomPass(
         new THREE.Vector2(width, height),
-        0.62,
-        0.44,
-        0.74
+        0.18,
+        0.22,
+        0.95
       );
       this.composer.addPass(bloomPass);
       this.motionBlurPass = new ShaderPass(RadialMotionBlurShader);
@@ -2279,13 +2286,11 @@ export class RacingEngine {
     ground.receiveShadow = !this.isSoftwareGl;
     this.scene.add(ground);
 
-    // 3. Wet Concrete Urban Sidewalks (catch neon light reflections!)
-    const sidewalkMat = new THREE.MeshPhysicalMaterial({
-      color: 0x263042,
-      roughness: 0.42,
-      metalness: 0.14,
-      clearcoat: 0.45,
-      clearcoatRoughness: 0.35,
+    // 3. Bright Clean Urban Concrete Sidewalks
+    const sidewalkMat = new THREE.MeshStandardMaterial({
+      color: 0xdbe4ee,
+      roughness: 0.72,
+      metalness: 0.05,
     });
     const runoffL = new THREE.Mesh(
       buildTrackRibbon(samples, -(TRACK_HALF_WIDTH + 6.5), -TRACK_HALF_WIDTH, 0.04, 0.04, 120),
@@ -2299,18 +2304,18 @@ export class RacingEngine {
     runoffR.receiveShadow = !this.isSoftwareGl;
     this.scene.add(runoffL, runoffR);
 
-    // 4. Real-Time PBR Wet Reflective Urban Asphalt Surface (Puddles + Tire Marks + Clearcoat Specular)
+    // 4. Crisp High-Visibility Racing Asphalt Surface
     const wetAsphalt = createWetAsphaltTextures(maxAniso);
     const roadMat = new THREE.MeshPhysicalMaterial({
       map: wetAsphalt.map,
       roughnessMap: wetAsphalt.roughnessMap,
       bumpMap: wetAsphalt.bumpMap,
-      bumpScale: 0.045,
-      roughness: 0.88,
-      metalness: 0.24,
-      clearcoat: 0.94,
-      clearcoatRoughness: 0.12,
-      envMapIntensity: 1.75,
+      bumpScale: 0.03,
+      roughness: 0.68,
+      metalness: 0.06,
+      clearcoat: 0.22,
+      clearcoatRoughness: 0.35,
+      envMapIntensity: 0.95,
     });
     const roadMesh = new THREE.Mesh(
       buildTrackRibbon(samples, -TRACK_HALF_WIDTH, TRACK_HALF_WIDTH, 0.06, 0.06, 125),
@@ -2319,14 +2324,12 @@ export class RacingEngine {
     roadMesh.receiveShadow = !this.isSoftwareGl;
     this.scene.add(roadMesh);
 
-    // 5. Wet Neon-Lit Street Racing Curbs along both edges
+    // 5. Crisp High-Contrast Racing Curbs along both edges
     const curbTex = createCurbTexture(maxAniso);
-    const curbMat = new THREE.MeshPhysicalMaterial({
+    const curbMat = new THREE.MeshStandardMaterial({
       map: curbTex,
-      roughness: 0.36,
-      metalness: 0.12,
-      clearcoat: 0.55,
-      clearcoatRoughness: 0.25,
+      roughness: 0.55,
+      metalness: 0.06,
     });
     const curbLeft = new THREE.Mesh(
       buildTrackRibbon(samples, -(TRACK_HALF_WIDTH + 1.55), -TRACK_HALF_WIDTH + 0.12, 0.075, 0.12, 180),
@@ -2340,17 +2343,17 @@ export class RacingEngine {
     curbRight.receiveShadow = !this.isSoftwareGl;
     this.scene.add(curbLeft, curbRight);
 
-    // 6. Urban Concrete Jersey Barriers (Inner barrier cleanly opens at all 4 shortcut mouths!)
+    // 6. Bright Urban Concrete Jersey Barriers (Inner barrier cleanly opens at all 4 shortcut mouths!)
     const barrierMat = new THREE.MeshStandardMaterial({
-      color: 0xcbd5e1,
-      metalness: 0.18,
-      roughness: 0.72,
+      color: 0xe2e8f0,
+      metalness: 0.08,
+      roughness: 0.68,
       side: THREE.DoubleSide,
     });
     const topBandMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      metalness: 0.65,
-      roughness: 0.35,
+      color: 0x475569,
+      metalness: 0.35,
+      roughness: 0.45,
       side: THREE.DoubleSide,
     });
     const railOffset = TRACK_HALF_WIDTH + 2.45;
@@ -2613,21 +2616,19 @@ export class RacingEngine {
       const pitGroup = new THREE.Group();
       const pitRoad = new THREE.Mesh(
         new THREE.PlaneGeometry(7.2, 136),
-        new THREE.MeshPhysicalMaterial({
-          color: 0x161b26,
-          roughness: 0.48,
-          metalness: 0.18,
-          clearcoat: 0.65,
-          clearcoatRoughness: 0.25,
+        new THREE.MeshStandardMaterial({
+          color: 0x64748b,
+          roughness: 0.68,
+          metalness: 0.08,
         })
       );
       pitRoad.rotation.x = -Math.PI / 2;
       pitRoad.position.set(-18.2, 0.068, -18);
       pitGroup.add(pitRoad);
 
-      const garageMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5, metalness: 0.5 });
-      const pitRedGlow = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 2.2 });
-      const pitCyanGlow = new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x22d3ee, emissiveIntensity: 2.2 });
+      const garageMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5, metalness: 0.2 });
+      const pitRedGlow = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 0.9 });
+      const pitCyanGlow = new THREE.MeshStandardMaterial({ color: 0x06b6d4, emissive: 0x06b6d4, emissiveIntensity: 0.9 });
       for (let pz = 34; pz >= -72; pz -= 16) {
         const bay = new THREE.Mesh(new THREE.BoxGeometry(5.5, 4.6, 13.5), garageMat);
         bay.position.set(-24.4, 2.3, pz);
@@ -2637,12 +2638,11 @@ export class RacingEngine {
         pitGroup.add(strip);
       }
 
-      // Glowing DRS Zone floor strips on Main Straight & Back Return
+      // Crisp DRS Zone floor strips on Main Straight & Back Return
       const drsGlowMat = new THREE.MeshBasicMaterial({
         color: 0x10b981,
         transparent: true,
-        opacity: 0.45,
-        blending: THREE.AdditiveBlending,
+        opacity: 0.5,
         depthWrite: false,
       });
       const drsIdxRanges: Array<[number, number]> = [
@@ -2663,21 +2663,21 @@ export class RacingEngine {
       this.scene.add(pitGroup);
     }
 
-    // 9. TWO ILLUMINATED HIGH-SPEED URBAN SHORTCUTS (PARKING GARAGE VIADUCT + JUMP RAMP)
+    // 9. TWO BRIGHT HIGH-SPEED URBAN SHORTCUTS (PARKING GARAGE VIADUCT + JUMP RAMP)
     const shortcutConcreteMat = new THREE.MeshStandardMaterial({
-      color: 0x64748b,
-      roughness: 0.84,
-      metalness: 0.08,
+      color: 0xcbd5e1,
+      roughness: 0.72,
+      metalness: 0.06,
     });
     const shortcutDarkConcreteMat = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      roughness: 0.88,
-      metalness: 0.12,
+      color: 0x94a3b8,
+      roughness: 0.75,
+      metalness: 0.08,
     });
     const shortcutAsphaltMat = new THREE.MeshStandardMaterial({
-      color: 0x20252e,
-      roughness: 0.82,
-      metalness: 0.08,
+      color: 0x526074,
+      roughness: 0.72,
+      metalness: 0.06,
     });
     const conePositions: Array<[number, number]> = [];
 
@@ -3098,30 +3098,21 @@ export class RacingEngine {
     const buildingMats = [
       new THREE.MeshStandardMaterial({
         map: nightGlass.map,
-        emissiveMap: nightGlass.emissiveMap,
-        emissive: 0xffffff,
-        emissiveIntensity: 1.35,
-        roughness: 0.22,
-        metalness: 0.65,
+        roughness: 0.3,
+        metalness: 0.35,
       }),
       new THREE.MeshStandardMaterial({
         map: nightSteel.map,
-        emissiveMap: nightSteel.emissiveMap,
-        emissive: 0xffffff,
-        emissiveIntensity: 1.25,
-        roughness: 0.38,
-        metalness: 0.48,
+        roughness: 0.42,
+        metalness: 0.25,
       }),
       new THREE.MeshStandardMaterial({
         map: nightConcrete.map,
-        emissiveMap: nightConcrete.emissiveMap,
-        emissive: 0xffffff,
-        emissiveIntensity: 1.15,
-        roughness: 0.68,
-        metalness: 0.16,
+        roughness: 0.65,
+        metalness: 0.1,
       }),
     ];
-    const roofCapMat = new THREE.MeshStandardMaterial({ color: 0x0b1120, roughness: 0.72, metalness: 0.35 });
+    const roofCapMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.65, metalness: 0.15 });
 
     // Generate dense urban city blocks around and inside the street circuit with strict clearance
     const buildingSpecs: Array<{ x: number; z: number; w: number; d: number; h: number; matIdx: number; yaw: number }> = [];
@@ -3922,23 +3913,7 @@ export class RacingEngine {
       this.pDriftScore += Math.round((this.pDriftAngleDeg * 2.2 + this.pSpeed * 0.9) * dt * 10);
     }
 
-    // Emit billowing rear tire smoke during drifts or hard launches + lay dark rubber drift marks on wet asphalt
-    const launchBurnout = canDrive && accelIn > 0 && this.pSpeed > 1 && this.pSpeed < 16 ? 0.55 : 0;
-    const smokeIntensity = Math.max(this.pLateralSlip, launchBurnout);
-    if (smokeIntensity > 0.2 && !this.pAirborne) {
-      const smokeTint = this.pNitroActive ? 0xbae6fd : 0xdce4f2;
-      this.tireSmoke.emitFromRearTires(
-        this.px,
-        this.py,
-        this.pz,
-        this.pHeading,
-        this.pVx,
-        this.pVz,
-        smokeIntensity,
-        dt,
-        smokeTint
-      );
-    }
+    // Tire smoke removed for 100% clear visibility; keep crisp drift skid marks & drift scoring intact
     this.skidMarks.layDriftMarks(this.px, this.py, this.pz, this.pHeading, isActivelyDrifting);
 
     // Emit Golden Titanium Underbody Sparks in F1 Grand Prix mode (> 195 km/h or kerbs)

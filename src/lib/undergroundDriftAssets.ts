@@ -69,73 +69,46 @@ export interface WetAsphaltTextures {
 export function createWetAsphaltTextures(maxAniso: number): WetAsphaltTextures {
   const size = 512;
 
-  // 1) Albedo map: deep rain-soaked urban asphalt + tire wear grooves + drift marks + lane paint
+  // 1) Albedo map: bright crisp urban racing asphalt with high-contrast lane markings
   const colorCanvas = document.createElement('canvas');
   colorCanvas.width = size;
   colorCanvas.height = size;
   const ctx = colorCanvas.getContext('2d')!;
 
-  ctx.fillStyle = '#12151d';
+  ctx.fillStyle = '#4b5563';
   ctx.fillRect(0, 0, size, size);
 
-  // Dark wet rain puddle patches
-  for (let i = 0; i < 18; i++) {
-    const px = Math.random() * size;
-    const py = Math.random() * size;
-    const rx = 28 + Math.random() * 68;
-    const ry = 42 + Math.random() * 110;
-    const grad = ctx.createRadialGradient(px, py, 4, px, py, Math.max(rx, ry));
-    grad.addColorStop(0, 'rgba(6, 9, 16, 0.72)');
-    grad.addColorStop(0.65, 'rgba(10, 14, 24, 0.38)');
-    grad.addColorStop(1, 'rgba(14, 18, 28, 0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Dark rubber tire-wear grooves & baked street-drift skid arcs
+  // Subtle light racing-line sheen (no dark puddles)
   const drawGroove = (x0: number, x1: number) => {
     const g = ctx.createLinearGradient(x0, 0, x1, 0);
-    g.addColorStop(0, 'rgba(4,5,9,0)');
-    g.addColorStop(0.5, 'rgba(3,4,8,0.62)');
-    g.addColorStop(1, 'rgba(4,5,9,0)');
+    g.addColorStop(0, 'rgba(60, 70, 84, 0)');
+    g.addColorStop(0.5, 'rgba(55, 65, 81, 0.28)');
+    g.addColorStop(1, 'rgba(60, 70, 84, 0)');
     ctx.fillStyle = g;
     ctx.fillRect(x0, 0, x1 - x0, size);
   };
   drawGroove(86, 206);
   drawGroove(306, 426);
 
-  // Subtle baked curved drift rubber streaks
-  ctx.strokeStyle = 'rgba(5, 6, 9, 0.52)';
-  ctx.lineWidth = 7;
-  for (let i = 0; i < 6; i++) {
-    const bx = 90 + (i % 3) * 145 + (Math.random() - 0.5) * 24;
-    ctx.beginPath();
-    ctx.moveTo(bx, 0);
-    ctx.bezierCurveTo(bx + 26, size * 0.33, bx - 22, size * 0.66, bx + 6, size);
-    ctx.stroke();
-  }
-
-  // Fine asphalt mineral aggregate sparkle under streetlights
+  // Crisp mineral aggregate grain for clear speed perception in bright daylight
   for (let i = 0; i < 8800; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const shade = 14 + Math.floor(Math.random() * 34);
-    ctx.fillStyle = `rgba(${shade},${shade + 3},${shade + 8},0.45)`;
+    const shade = 74 + Math.floor(Math.random() * 44);
+    ctx.fillStyle = `rgba(${shade},${shade + 4},${shade + 9},0.42)`;
     ctx.fillRect(x, y, 2, 2);
   }
 
-  // Crisp outer white street borders (reflective paint)
-  ctx.fillStyle = 'rgba(226, 232, 240, 0.86)';
-  ctx.fillRect(14, 0, 8, size);
-  ctx.fillRect(size - 22, 0, 8, size);
+  // Crisp bright white outer street borders
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+  ctx.fillRect(14, 0, 9, size);
+  ctx.fillRect(size - 23, 0, 9, size);
 
-  // Underground double-amber center lines
-  ctx.fillStyle = 'rgba(251, 191, 36, 0.85)';
+  // Bright yellow double center lines
+  ctx.fillStyle = 'rgba(250, 204, 21, 0.96)';
   for (let y = 10; y < size; y += 64) {
-    ctx.fillRect(247, y, 6, 36);
-    ctx.fillRect(259, y, 6, 36);
+    ctx.fillRect(247, y, 6, 38);
+    ctx.fillRect(259, y, 6, 38);
   }
 
   const map = new THREE.CanvasTexture(colorCanvas);
@@ -144,33 +117,17 @@ export function createWetAsphaltTextures(maxAniso: number): WetAsphaltTextures {
   map.wrapT = THREE.RepeatWrapping;
   map.anisotropy = maxAniso;
 
-  // 2) Roughness map (linear): dark = mirror-like wet puddle (0.06), brighter = damp textured tarmac (0.58)
+  // 2) Roughness map (linear): clean uniform crisp sunlit tarmac (no dark patches)
   const roughCanvas = document.createElement('canvas');
   roughCanvas.width = size;
   roughCanvas.height = size;
   const rctx = roughCanvas.getContext('2d')!;
 
-  rctx.fillStyle = 'rgb(142, 142, 142)'; // ~0.55 base damp tarmac
+  rctx.fillStyle = 'rgb(185, 185, 185)';
   rctx.fillRect(0, 0, size, size);
 
-  // Glossy rain puddles (very low roughness -> crisp neon/headlight/city reflections!)
-  for (let i = 0; i < 24; i++) {
-    const px = Math.random() * size;
-    const py = Math.random() * size;
-    const rx = 24 + Math.random() * 75;
-    const ry = 46 + Math.random() * 120;
-    const grad = rctx.createRadialGradient(px, py, 6, px, py, Math.max(rx, ry));
-    grad.addColorStop(0, 'rgb(14, 14, 14)'); // mirror-wet 0.055
-    grad.addColorStop(0.55, 'rgb(34, 34, 34)'); // wet sheen 0.13
-    grad.addColorStop(1, 'rgba(142, 142, 142, 0)');
-    rctx.fillStyle = grad;
-    rctx.beginPath();
-    rctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
-    rctx.fill();
-  }
-
-  // Glossy damp tire channels reflect streetlights brightly
-  rctx.fillStyle = 'rgba(42, 42, 42, 0.55)';
+  // Subtle racing line smoothness
+  rctx.fillStyle = 'rgba(150, 150, 150, 0.45)';
   rctx.fillRect(118, 0, 56, size);
   rctx.fillRect(338, 0, 56, size);
 
@@ -230,9 +187,9 @@ export function createNightBuildingTextures(
   emissive.height = hTotal;
   const ectx = emissive.getContext('2d')!;
 
-  // Dark nocturnal skyscraper facade base
+  // Bright clear daylight architectural skyscraper facade base
   ctx.fillStyle =
-    variant === 'glass' ? '#09111f' : variant === 'steel' ? '#0f141e' : '#151822';
+    variant === 'glass' ? '#94a3b8' : variant === 'steel' ? '#cbd5e1' : '#e2e8f0';
   ctx.fillRect(0, 0, wTotal, hTotal);
 
   ectx.fillStyle = '#000000';
@@ -245,57 +202,30 @@ export function createNightBuildingTextures(
   const winW = (wTotal - padX * (cols + 1)) / cols;
   const winH = (hTotal - padY * (rows + 1)) / rows;
 
-  const warmColors = ['#fde68a', '#fbbf24', '#fed7aa', '#fef3c7'];
-  const coolColors = ['#7dd3fc', '#bae6fd', '#c7d2fe', '#e0f2fe'];
-  const neonColors = ['#22d3ee', '#f472b6', '#a855f7'];
+  const skyGlassColors = ['#bae6fd', '#e0f2fe', '#7dd3fc', '#f0f9ff', '#dbeafe'];
 
   for (let r = 0; r < rows; r++) {
-    // Architectural floor slab divider
-    ctx.fillStyle = '#050811';
+    // Crisp architectural floor slab divider
+    ctx.fillStyle = '#64748b';
     ctx.fillRect(0, r * (winH + padY), wTotal, 4);
-
-    // Some floors are full office strips lit together
-    const floorBias = Math.random() > 0.68 ? 0.32 : 0;
 
     for (let c = 0; c < cols; c++) {
       const x = padX + c * (winW + padX);
       const y = padY + r * (winH + padY);
-      const roll = Math.random() + floorBias;
+      const winColor = skyGlassColors[Math.floor(Math.random() * skyGlassColors.length)];
+      ctx.fillStyle = winColor;
+      ctx.fillRect(x, y, winW, winH);
 
-      if (roll > 0.62) {
-        let winColor: string;
-        if (r === rows - 1 && Math.random() > 0.45) {
-          // Ground-floor urban neon shopfront glow
-          winColor = neonColors[Math.floor(Math.random() * neonColors.length)];
-        } else if (Math.random() > 0.42) {
-          winColor = warmColors[Math.floor(Math.random() * warmColors.length)];
-        } else {
-          winColor = coolColors[Math.floor(Math.random() * coolColors.length)];
-        }
-        ctx.fillStyle = winColor;
-        ctx.fillRect(x, y, winW, winH);
-
-        // Emissive window light with realistic interior blinds/shading gradient
-        const grad = ectx.createLinearGradient(x, y, x, y + winH);
-        grad.addColorStop(0, winColor);
-        grad.addColorStop(0.65, winColor);
-        grad.addColorStop(1, 'rgba(0,0,0,0.45)');
-        ectx.fillStyle = grad;
-        ectx.fillRect(x, y, winW, winH);
-      } else {
-        // Dark reflective unlit glass
-        ctx.fillStyle = variant === 'glass' ? '#0f1c33' : '#111827';
-        ctx.fillRect(x, y, winW, winH);
-      }
+      // Subtle bright sky reflection glint
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.fillRect(x, y, winW, Math.max(2, winH * 0.32));
     }
   }
 
-  // Rooftop horizontal neon architectural crown accent
-  const crownHex = variant === 'glass' ? '#06b6d4' : variant === 'steel' ? '#f43f5e' : '#f59e0b';
+  // Crisp architectural rooftop trim
+  const crownHex = variant === 'glass' ? '#0284c7' : variant === 'steel' ? '#ef4444' : '#f59e0b';
   ctx.fillStyle = crownHex;
   ctx.fillRect(0, 2, wTotal, 6);
-  ectx.fillStyle = crownHex;
-  ectx.fillRect(0, 2, wTotal, 6);
 
   const map = new THREE.CanvasTexture(albedo);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -318,49 +248,34 @@ export function createNightSkyDomeTexture(): THREE.CanvasTexture {
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  // Midnight Underground city sky with urban neon light-pollution horizon
+  // Bright, crystal-clear blue daylight sky (zero fog, zero dark smog)
   const grad = ctx.createLinearGradient(0, 0, 0, 512);
-  grad.addColorStop(0.0, '#02040c');
-  grad.addColorStop(0.28, '#050a1c');
-  grad.addColorStop(0.45, '#0d1430');
-  grad.addColorStop(0.54, '#1b1636'); // subtle purple/magenta urban smog glow
-  grad.addColorStop(0.61, '#0c1f38'); // cyan metropolitan horizon glow
-  grad.addColorStop(0.72, '#060a14');
-  grad.addColorStop(1.0, '#03050a');
+  grad.addColorStop(0.0, '#2563eb');
+  grad.addColorStop(0.24, '#3b82f6');
+  grad.addColorStop(0.46, '#7dd3fc');
+  grad.addColorStop(0.56, '#bae6fd');
+  grad.addColorStop(0.64, '#e0f2fe');
+  grad.addColorStop(0.75, '#f0f9ff');
+  grad.addColorStop(1.0, '#e2e8f0');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 1024, 512);
 
-  // Subtle stars in upper night sky
-  for (let i = 0; i < 240; i++) {
-    const sx = Math.random() * 1024;
-    const sy = Math.random() * 210;
-    const r = Math.random() > 0.85 ? 1.5 : 0.9;
-    const a = 0.25 + Math.random() * 0.65;
-    ctx.fillStyle = `rgba(220, 236, 255, ${a})`;
-    ctx.beginPath();
-    ctx.arc(sx, sy, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  // Crisp sunlit disc in upper clear sky
+  const sunGrad = ctx.createRadialGradient(740, 108, 8, 740, 108, 120);
+  sunGrad.addColorStop(0, 'rgba(255, 255, 250, 1.0)');
+  sunGrad.addColorStop(0.18, 'rgba(254, 249, 195, 0.82)');
+  sunGrad.addColorStop(0.5, 'rgba(224, 242, 254, 0.25)');
+  sunGrad.addColorStop(1, 'rgba(224, 242, 254, 0)');
+  ctx.fillStyle = sunGrad;
+  ctx.fillRect(600, 0, 280, 240);
 
-  // Soft cool full-moon glow behind nocturnal mist
-  const moonGrad = ctx.createRadialGradient(740, 118, 6, 740, 118, 125);
-  moonGrad.addColorStop(0, 'rgba(235, 246, 255, 0.96)');
-  moonGrad.addColorStop(0.14, 'rgba(186, 218, 255, 0.55)');
-  moonGrad.addColorStop(0.45, 'rgba(72, 118, 198, 0.16)');
-  moonGrad.addColorStop(1, 'rgba(14, 24, 52, 0)');
-  ctx.fillStyle = moonGrad;
-  ctx.fillRect(600, 0, 280, 250);
-
-  // Volumetric nocturnal cloud bands catching city neon glow underneath
-  for (let i = 0; i < 42; i++) {
+  // Clean bright white sunlit clouds high in the sky
+  for (let i = 0; i < 28; i++) {
     const cx = Math.random() * 1024;
-    const cy = 115 + Math.random() * 140;
-    const rx = 40 + Math.random() * 75;
-    const ry = 8 + Math.random() * 14;
-    ctx.fillStyle =
-      i % 2 === 0
-        ? `rgba(30, 48, 86, ${0.14 + Math.random() * 0.14})`
-        : `rgba(56, 32, 78, ${0.12 + Math.random() * 0.12})`;
+    const cy = 75 + Math.random() * 135;
+    const rx = 38 + Math.random() * 72;
+    const ry = 8 + Math.random() * 15;
+    ctx.fillStyle = `rgba(255, 255, 255, ${0.42 + Math.random() * 0.34})`;
     ctx.beginPath();
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
     ctx.fill();
@@ -377,10 +292,10 @@ export function createNightGroundTexture(maxAniso: number): THREE.CanvasTexture 
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#0e131d';
+  ctx.fillStyle = '#cbd5e1';
   ctx.fillRect(0, 0, 512, 512);
 
-  ctx.strokeStyle = 'rgba(30, 41, 59, 0.45)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
   ctx.lineWidth = 2;
   for (let i = 0; i <= 512; i += 64) {
     ctx.beginPath();
@@ -394,8 +309,8 @@ export function createNightGroundTexture(maxAniso: number): THREE.CanvasTexture 
   }
 
   for (let i = 0; i < 5000; i++) {
-    const s = 14 + Math.floor(Math.random() * 26);
-    ctx.fillStyle = `rgba(${s},${s + 4},${s + 10},0.35)`;
+    const s = 185 + Math.floor(Math.random() * 40);
+    ctx.fillStyle = `rgba(${s},${s + 3},${s + 6},0.35)`;
     ctx.fillRect(Math.random() * 512, Math.random() * 512, 3, 3);
   }
 
@@ -1551,48 +1466,18 @@ export class TireSmokeSystem {
   }
 
   public emitFromRearTires(
-    carX: number,
-    carY: number,
-    carZ: number,
-    heading: number,
-    carVx: number,
-    carVz: number,
-    intensity: number,
-    dt: number,
-    tintHex = 0xdbe4f0
+    _carX: number,
+    _carY: number,
+    _carZ: number,
+    _heading: number,
+    _carVx: number,
+    _carVz: number,
+    _intensity: number,
+    _dt: number,
+    _tintHex = 0xdbe4f0
   ) {
-    if (intensity <= 0.05) return;
-    this.emitAccum += dt * (24 + intensity * 48);
-    const fx = Math.sin(heading);
-    const fz = Math.cos(heading);
-    const rx = Math.cos(heading);
-    const rz = -Math.sin(heading);
-
-    while (this.emitAccum >= 1) {
-      this.emitAccum -= 1;
-      for (const side of [-1, 1]) {
-        const p = this.particles[this.cursor];
-        this.cursor = (this.cursor + 1) % this.particles.length;
-
-        const wx = carX - fx * 1.4 + rx * side * 1.05 + (Math.random() - 0.5) * 0.28;
-        const wz = carZ - fz * 1.4 + rz * side * 1.05 + (Math.random() - 0.5) * 0.28;
-        p.active = true;
-        p.maxLife = 0.65 + Math.random() * 0.55;
-        p.life = p.maxLife;
-        p.vx = carVx * 0.14 + (Math.random() - 0.5) * 1.8;
-        p.vy = 0.75 + Math.random() * 1.15;
-        p.vz = carVz * 0.14 + (Math.random() - 0.5) * 1.8;
-        p.baseScale = 0.65 + intensity * 0.65;
-        p.growRate = 2.4 + intensity * 2.2;
-
-        p.sprite.position.set(wx, Math.max(0.24, carY + 0.18), wz);
-        p.sprite.scale.set(p.baseScale, p.baseScale, 1);
-        const mat = p.sprite.material as THREE.SpriteMaterial;
-        mat.color.setHex(tintHex);
-        mat.opacity = 0.45 * intensity;
-        p.sprite.visible = true;
-      }
-    }
+    // Tire smoke completely disabled for crystal-clear visibility in both F1 and Underground Drift modes
+    return;
   }
 
   public update(dt: number) {
@@ -1708,11 +1593,11 @@ export function createNightCityHdriEnvironment(
   pmrem.compileEquirectangularShader();
 
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x040712);
+  envScene.background = new THREE.Color(0xdbeafe);
 
-  // Overhead cool night sky & horizon rim strips for crisp reflections across Ferrari clearcoat & helmet visor
-  const overheadStripGeo = new THREE.PlaneGeometry(36, 3.2);
-  const lightColors = [0xffffff, 0xffe4b5, 0x38bdf8, 0xf43f5e, 0xfacc15, 0xa855f7];
+  // Bright daylight sky dome panels for crisp, bright reflections across car paint & visor
+  const overheadStripGeo = new THREE.PlaneGeometry(40, 8);
+  const lightColors = [0xffffff, 0xf0f9ff, 0xe0f2fe, 0xfef9c3, 0xffffff, 0xe0f2fe];
 
   for (let i = 0; i < 10; i++) {
     const angle = (i / 10) * Math.PI * 2;
@@ -1723,14 +1608,14 @@ export function createNightCityHdriEnvironment(
       side: THREE.DoubleSide,
     });
     const strip = new THREE.Mesh(overheadStripGeo, stripMat);
-    strip.position.set(Math.cos(angle) * dist, 11 + (i % 3) * 3, Math.sin(angle) * dist);
+    strip.position.set(Math.cos(angle) * dist, 12 + (i % 3) * 3, Math.sin(angle) * dist);
     strip.lookAt(0, 2, 0);
     envScene.add(strip);
   }
 
-  // Bright overhead stadium/street floodlights right above the car for glossy clearcoat streaks
-  const topLightGeo = new THREE.PlaneGeometry(42, 4.5);
-  const topLightMat = new THREE.MeshBasicMaterial({ color: 0xeef6ff, side: THREE.DoubleSide });
+  // Bright overhead daylight studio softboxes for vibrant car clearcoat
+  const topLightGeo = new THREE.PlaneGeometry(46, 12);
+  const topLightMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
   for (let z = -18; z <= 18; z += 12) {
     const bar = new THREE.Mesh(topLightGeo, topLightMat);
     bar.position.set(0, 22, z);
@@ -1738,17 +1623,17 @@ export function createNightCityHdriEnvironment(
     envScene.add(bar);
   }
 
-  // Neon horizon reflection ring (Las Vegas / Monaco skyline)
-  const neonGeo = new THREE.BoxGeometry(10, 5.5, 0.5);
+  // Bright clean horizon panels
+  const horizonGeo = new THREE.BoxGeometry(14, 7, 0.5);
   for (let i = 0; i < 16; i++) {
     const a = (i / 16) * Math.PI * 2;
     const r = 30;
     const mat = new THREE.MeshBasicMaterial({
-      color: i % 3 === 0 ? 0xff1e2d : i % 3 === 1 ? 0x06b6d4 : 0xf59e0b,
+      color: i % 2 === 0 ? 0xf8fafc : 0xbae6fd,
     });
-    const panel = new THREE.Mesh(neonGeo, mat);
-    panel.position.set(Math.cos(a) * r, 3.8 + (i % 2) * 2.4, Math.sin(a) * r);
-    panel.lookAt(0, 3.8, 0);
+    const panel = new THREE.Mesh(horizonGeo, mat);
+    panel.position.set(Math.cos(a) * r, 4 + (i % 2) * 2, Math.sin(a) * r);
+    panel.lookAt(0, 4, 0);
     envScene.add(panel);
   }
 

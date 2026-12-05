@@ -810,22 +810,10 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
       <div
         onTouchStart={() => engineRef.current?.unlockAudio()}
         onPointerDown={() => engineRef.current?.unlockAudio()}
-        className="fixed inset-0 z-[55] overflow-hidden bg-slate-950 select-none"
+        className="fixed inset-0 z-[55] overflow-hidden bg-sky-200 select-none"
       >
         {/* Isolated WebGL Canvas Mount */}
         <div ref={canvasMountRef} className="absolute inset-0" />
-
-        {/* RADIAL NOS MOTION-BLUR / SPEED TUNNEL OVERLAY (complements GPU ShaderPass & software WebGL fallback) */}
-        {(hud.motionBlur > 0.04 || hud.nitroActive) && !isFinished && (
-          <div
-            className="pointer-events-none absolute inset-0 z-[5] transition-opacity duration-100"
-            style={{
-              opacity: Math.min(0.85, Math.max(hud.nitroActive ? 0.52 : 0, hud.motionBlur * 0.92)),
-              background:
-                'radial-gradient(ellipse 68% 60% at 50% 48%, rgba(2,6,23,0) 48%, rgba(14,165,233,0.18) 82%, rgba(56,189,248,0.42) 100%)',
-            }}
-          />
-        )}
 
         {/* PROFESSIONAL TOP TELEMETRY HUD (MODE-EXCLUSIVE: DRIFT STREET vs F1 BROADCAST) */}
         <RaceTopHud

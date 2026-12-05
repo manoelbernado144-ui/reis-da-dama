@@ -626,7 +626,7 @@
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.18;
+    renderer.toneMappingExposure = 1.36;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     mount.appendChild(renderer.domElement);
@@ -638,27 +638,27 @@
     const renderPass = new RenderPass(scene, camera);
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.58,
-      0.42,
-      0.72
+      0.16,
+      0.22,
+      0.95
     );
     composer.addPass(renderPass);
     composer.addPass(bloomPass);
     composer.addPass(new OutputPass());
 
-    // Procedural Night City HDRI Environment Map for realistic PBR reflections
+    // Procedural Bright Daylight HDRI Environment Map for crisp PBR reflections
     function createNocturnalHdriEnv() {
       const pmrem = new THREE.PMREMGenerator(renderer);
       pmrem.compileEquirectangularShader();
       const envScene = new THREE.Scene();
-      envScene.background = new THREE.Color(0x050914);
+      envScene.background = new THREE.Color(0xdbeafe);
 
       const stripData = [
-        [0, 14, -22, 26, 2.2, 0x38bdf8],
-        [18, 10, 0, 2.2, 18, 0xef4444],
-        [-18, 10, 0, 2.2, 18, 0xa855f7],
-        [0, 16, 22, 26, 2.2, 0xfacc15],
-        [0, 26, 0, 32, 32, 0x1e3a5f],
+        [0, 14, -22, 30, 6, 0xffffff],
+        [18, 10, 0, 6, 20, 0xf0f9ff],
+        [-18, 10, 0, 6, 20, 0xe0f2fe],
+        [0, 16, 22, 30, 6, 0xfef9c3],
+        [0, 26, 0, 38, 38, 0xffffff],
       ];
       for (const [x, y, z, w, h, col] of stripData) {
         const m = new THREE.Mesh(
@@ -675,40 +675,39 @@
     }
     const nightEnvMap = createNocturnalHdriEnv();
 
-    // Procedural Wet Asphalt Albedo + RoughnessMap (Matte Tarmac + Reflective Rain Puddles)
+    // Procedural Crisp Bright Daylight Racing Asphalt Albedo + RoughnessMap
     function createWetAsphaltTextures() {
       const size = 512;
       const cMap = document.createElement('canvas');
       cMap.width = cMap.height = size;
       const ctx = cMap.getContext('2d');
-      ctx.fillStyle = '#141720';
+      ctx.fillStyle = '#4b5563';
       ctx.fillRect(0, 0, size, size);
 
       for (let i = 0; i < 18000; i++) {
-        const v = 16 + Math.floor(Math.random() * 24);
-        ctx.fillStyle = `rgb(${v},${v + 1},${v + 4})`;
+        const v = 72 + Math.floor(Math.random() * 40);
+        ctx.fillStyle = `rgb(${v},${v + 3},${v + 7})`;
         ctx.fillRect(Math.random() * size, Math.random() * size, 2, 2);
       }
-      // Subtle lane lines
-      ctx.fillStyle = 'rgba(248,250,252,0.75)';
-      ctx.fillRect(14, 0, 6, size);
-      ctx.fillRect(size - 20, 0, 6, size);
-      ctx.fillStyle = 'rgba(250,204,21,0.5)';
-      for (let y = 0; y < size; y += 64) ctx.fillRect(size / 2 - 2, y, 4, 34);
+      // Crisp lane lines
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.fillRect(14, 0, 7, size);
+      ctx.fillRect(size - 21, 0, 7, size);
+      ctx.fillStyle = 'rgba(250,204,21,0.92)';
+      for (let y = 0; y < size; y += 64) ctx.fillRect(size / 2 - 2, y, 5, 36);
 
       const rMap = document.createElement('canvas');
       rMap.width = rMap.height = size;
       const rCtx = rMap.getContext('2d');
-      rCtx.fillStyle = '#d4d4d4'; // matte tarmac
+      rCtx.fillStyle = '#d4d4d4';
       rCtx.fillRect(0, 0, size, size);
-      // Rain puddles (dark roughness = mirror-like reflections)
-      for (let p = 0; p < 22; p++) {
+      for (let p = 0; p < 8; p++) {
         const px = Math.random() * size;
         const py = Math.random() * size;
-        const pr = 26 + Math.random() * 68;
+        const pr = 20 + Math.random() * 40;
         const g = rCtx.createRadialGradient(px, py, 2, px, py, pr);
-        g.addColorStop(0, 'rgba(18,18,18,0.95)');
-        g.addColorStop(0.65, 'rgba(38,38,38,0.75)');
+        g.addColorStop(0, 'rgba(180,180,180,0.4)');
+        g.addColorStop(0.65, 'rgba(196,196,196,0.25)');
         g.addColorStop(1, 'rgba(212,212,212,0)');
         rCtx.fillStyle = g;
         rCtx.beginPath();
@@ -1166,26 +1165,25 @@
       document.getElementById('speed-blur').style.opacity = '0';
 
       const s = new THREE.Scene();
-      s.background = new THREE.Color(0x040711);
-      s.fog = new THREE.FogExp2(0x050914, 0.018);
+      s.background = new THREE.Color(0x93c5fd);
+      s.fog = null;
 
       const floorMat = new THREE.MeshStandardMaterial({
         map: wetAsphaltTex.map,
         roughnessMap: wetAsphaltTex.roughnessMap,
-        roughness: 0.32,
-        metalness: 0.25,
+        roughness: 0.62,
+        metalness: 0.08,
       });
       const floor = new THREE.Mesh(new THREE.CircleGeometry(42, 48), floorMat);
       floor.rotation.x = -Math.PI / 2;
       floor.receiveShadow = true;
       s.add(floor);
 
-      const amb = new THREE.AmbientLight(0x334155, 0.9);
-      const cyanSpot = new THREE.SpotLight(0x22d3ee, 120, 40, Math.PI * 0.32, 0.6, 1.1);
-      cyanSpot.position.set(-7, 10, 6);
-      const redSpot = new THREE.SpotLight(0xef4444, 120, 40, Math.PI * 0.32, 0.6, 1.1);
-      redSpot.position.set(7, 10, 6);
-      s.add(amb, cyanSpot, redSpot);
+      const amb = new THREE.AmbientLight(0xffffff, 1.0);
+      const hemiMenu = new THREE.HemisphereLight(0xf0f9ff, 0xcbd5e1, 1.25);
+      const keyMenu = new THREE.DirectionalLight(0xfffbeb, 2.2);
+      keyMenu.position.set(12, 20, 14);
+      s.add(amb, hemiMenu, keyMenu);
 
       const driftCar = createDriftCarRig();
       driftCar.root.position.set(-2.5, 0, 0.4);
@@ -1246,23 +1244,26 @@
       document.getElementById('alert-status').classList.add('hidden');
       document.getElementById('alert-turbo').classList.add('hidden');
 
-      // Build Mode-Exclusive 3D Scene
+      // Build Mode-Exclusive 3D Scene (100% clear daylight, zero fog)
       const s = new THREE.Scene();
-      s.background = new THREE.Color(isDrift ? 0x050814 : 0x06070d);
-      s.fog = new THREE.FogExp2(isDrift ? 0x050918 : 0x070812, 0.0046);
+      s.background = new THREE.Color(0x93c5fd);
+      s.fog = null;
 
-      // Lighting (PBR Moon + Key + Hemisphere)
-      const hemi = new THREE.HemisphereLight(isDrift ? 0x38bdf8 : 0xe2e8f0, 0x0b1120, 0.65);
-      const dir = new THREE.DirectionalLight(0xe0f2fe, 1.35);
-      dir.position.set(80, 140, 60);
+      // High-Clarity Bright Daylight Lighting Rig
+      const amb = new THREE.AmbientLight(0xffffff, 0.95);
+      const hemi = new THREE.HemisphereLight(0xf0f9ff, 0xcbd5e1, 1.35);
+      const dir = new THREE.DirectionalLight(0xfffbeb, 2.4);
+      dir.position.set(80, 150, 60);
       dir.castShadow = true;
       dir.shadow.mapSize.set(1024, 1024);
-      s.add(hemi, dir);
+      const fillDir = new THREE.DirectionalLight(0xe0f2fe, 1.1);
+      fillDir.position.set(-80, 110, -70);
+      s.add(amb, hemi, dir, fillDir);
 
-      // Ground plane
+      // Bright concrete ground plane
       const ground = new THREE.Mesh(
         new THREE.PlaneGeometry(900, 900),
-        new THREE.MeshStandardMaterial({ color: 0x090c14, roughness: 0.92 })
+        new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.78 })
       );
       ground.rotation.x = -Math.PI / 2;
       ground.position.y = -0.05;
@@ -1803,21 +1804,12 @@
         game.carRig.rainLightMat.emissiveIntensity = Math.sin(game.rainBlinkClock) > 0 ? 4.2 : 0.2;
       }
 
-      // Drift Scoring + Rear Tire Smoke + Asphalt Skid Marks
+      // Drift Scoring + Asphalt Skid Marks (tire smoke completely disabled for maximum clarity)
       const isDrifting = Math.abs(game.driftSlip) > 0.14 && game.speed > 18;
       if (isDrifting) {
         game.driftScore += Math.abs(game.driftSlip) * game.speed * dt * 16;
-        // Spawn rear tire smoke
-        const p = game.smokePool[game.smokeCursor++ % game.smokePool.length];
-        const side = game.smokeCursor % 2 === 0 ? -0.95 : 0.95;
+        const side = game.smokeCursor++ % 2 === 0 ? -0.95 : 0.95;
         const cosY = Math.cos(visualYaw), sinY = Math.sin(visualYaw);
-        p.mesh.position.set(game.x + cosY * side + sinY * 1.4, 0.28, game.z - sinY * side + cosY * 1.4);
-        p.mesh.scale.setScalar(0.6);
-        p.mesh.visible = true;
-        p.life = 1.0;
-        p.vx = (Math.random() - 0.5) * 1.8;
-        p.vy = 1.3 + Math.random() * 1.2;
-        p.vz = (Math.random() - 0.5) * 1.8;
 
         // Stamp asphalt tire skid mark in Mode 1
         if (game.isDrift) {
@@ -1826,18 +1818,6 @@
           sk.rotation.z = -visualYaw;
           sk.visible = true;
         }
-      }
-
-      // Update Smoke Particles
-      for (const p of game.smokePool) {
-        if (p.life <= 0) continue;
-        p.life -= dt * 1.45;
-        p.mesh.position.x += p.vx * dt;
-        p.mesh.position.y += p.vy * dt;
-        p.mesh.position.z += p.vz * dt;
-        p.mesh.scale.addScalar(dt * 2.2);
-        p.mesh.material.opacity = Math.max(0, p.life * 0.55);
-        if (p.life <= 0) p.mesh.visible = false;
       }
 
       // Golden Titanium Underbody Sparks at High Speed (Mode 2 F1)
