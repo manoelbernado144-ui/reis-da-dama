@@ -1,6 +1,36 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { CorridaTelemetryPacket } from '../types';
+import {
+  RadialMotionBlurShader,
+  TireSkidMarksSystem,
+  TireSmokeSystem,
+  UnderbodySparksSystem,
+  attachSupabaseF1GltfModel,
+  createCrowdAndFlashes,
+  createFerrariF1CarRig,
+  createJdmDriftCarRig,
+  createNeonBillboardTexture,
+  createNightBuildingTextures,
+  createNightCityHdriEnvironment,
+  createNightGroundTexture,
+  createNightSkyDomeTexture,
+  createStarterRefereeRig,
+  createUndergroundGantryTexture,
+  createWetAsphaltTextures,
+  updateCrowdAndFlashes,
+  updateStarterReferee,
+  type CrowdFlashSystem,
+  type JdmCarRig,
+  type StarterRefereeRig,
+} from './undergroundDriftAssets';
+
+export type RaceGameMode = 'drift' | 'f1';
 
 export const TRACK_HALF_WIDTH = 11.5;
 export const TOTAL_LAPS = 3;
@@ -60,6 +90,8 @@ export interface RaceControlsInput {
   left: boolean;
   right: boolean;
   nitro: boolean;
+  /** Optional continuous analog steering from interactive steering wheel (-1 = right, +1 = left) */
+  steerAnalog?: number | null;
 }
 
 export interface RaceHudSnapshot {
@@ -84,6 +116,26 @@ export interface RaceHudSnapshot {
   distanceMeters: number;
   totalDistanceMeters: number;
   elapsedMs: number;
+  /** Normalized steering wheel angle in [-1, 1] (+1 = left, -1 = right) */
+  steerAngle: number;
+  /** Current drift slip angle in degrees */
+  driftAngleDeg: number;
+  /** Cumulative drift score during the race */
+  driftScore: number;
+  /** Normalized motion blur / speed-warp intensity [0..1] */
+  motionBlur: number;
+  /** Official F1 telemetry & rules fields */
+  rpmRatio: number;
+  currentLapMs: number;
+  bestLapMs: number | null;
+  penaltyMs: number;
+  inDrsZone: boolean;
+  drsOpen: boolean;
+  inPitLane: boolean;
+  trackLimitsCount: number;
+  jumpStartPenalty: boolean;
+  stewardAlert: string | null;
+  f1LightsLit: number;
 }
 
 export interface RacingEngineCallbacks {
@@ -97,6 +149,10 @@ export interface RacingEngineOptions {
   playerSlot: 1 | 2;
   totalLaps?: number;
   soloAiOpponent?: boolean;
+  /** Independent mode: 'drift' (Underground Drift Street) or 'f1' (Official Formula 1 Grand Prix) */
+  gameMode?: RaceGameMode;
+  /** Optional public Supabase .glb/.gltf URL for the mode's 3D car model */
+  customModelUrl?: string | null;
   callbacks: RacingEngineCallbacks;
 }
 
@@ -260,19 +316,19 @@ function buildCircuitData(): CircuitGeometryData {
     createShortcutCorridor(
       orderedSamples,
       'viaduct',
-      'ATALHO VIADUTO',
+      'ATALHO BECO NEON',
       35,
       146,
-      6.4,
+      5.6,
       1 | 2
     ),
     createShortcutCorridor(
       orderedSamples,
       'ramp',
-      'ATALHO RAMPA',
+      'ATALHO RAMPA NOTURNA',
       242,
       336,
-      6.8,
+      6.4,
       4 | 8
     ),
   ];
@@ -1882,6 +1938,8 @@ class RaceAudioSynth {
 export class RacingEngine {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
+  private motionBlurPass: ShaderPass | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private pmremGenerator: THREE.PMREMGenerator;
@@ -1892,10 +1950,19 @@ export class RacingEngine {
   private playerSlot: 1 | 2;
   private totalLaps: number;
   private soloAiOpponent: boolean;
+  private gameMode: RaceGameMode;
   private callbacks: RacingEngineCallbacks;
 
-  private playerRig: RaceCarRig;
-  private opponentRig: RaceCarRig;
+  private playerRig: JdmCarRig;
+  private opponentRig: JdmCarRig;
+  private starterReferee: StarterRefereeRig | null = null;
+  private crowdFlashes: CrowdFlashSystem | null = null;
+  private tireSmoke: TireSmokeSystem;
+  private skidMarks: TireSkidMarksSystem;
+  private underbodySparks: UnderbodySparksSystem;
+  private countdownStage: 'waiting' | '3' | '2' | '1' | 'go' = 'waiting';
+  private f1LightsLit = 0;
+  private f1RedLightsActive = false;
   private gantryLightMats: THREE.MeshStandardMaterial[] = [];
 
   private controls: RaceControlsInput = {
@@ -1904,6 +1971,7 @@ export class RacingEngine {
     left: false,
     right: false,
     nitro: false,
+    steerAnalog: null,
   };
 
   // Player physics state
@@ -1936,10 +2004,27 @@ export class RacingEngine {
   private pBackfireFlashTimer = 0;
   private pBackfireCooldown = 0;
   private pLateralSlip = 0;
+  private pDriftAngleDeg = 0;
+  private pDriftScore = 0;
+  private pMotionBlur = 0;
   private pActiveShortcut: ShortcutCorridor | null = null;
   private pAirborne = false;
   private pJumpBonusGiven = false;
   private pRampPeakCrossed = false;
+
+  // Official Formula 1 rules & race-steward state
+  private pLapStartMs = 0;
+  private pBestLapMs: number | null = null;
+  private pPenaltyMs = 0;
+  private pJumpStartTriggered = false;
+  private pTrackLimitsCount = 0;
+  private pTrackLimitsCooldown = 0;
+  private pInDrsZone = false;
+  private pDrsOpen = false;
+  private pInPitLane = false;
+  private pRpmRatio = 0.25;
+  private pStewardAlert: string | null = null;
+  private pStewardAlertTimer = 0;
 
   // Opponent interpolated state
   private oppX = 0;
@@ -1989,6 +2074,7 @@ export class RacingEngine {
     this.playerSlot = options.playerSlot;
     this.totalLaps = options.totalLaps ?? TOTAL_LAPS;
     this.soloAiOpponent = options.soloAiOpponent ?? false;
+    this.gameMode = options.gameMode ?? 'drift';
     this.callbacks = options.callbacks;
     this.circuit = buildCircuitData();
 
@@ -2023,49 +2109,115 @@ export class RacingEngine {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x8ec9fb);
-    this.scene.fog = new THREE.FogExp2(0xc4e3fc, 0.00095);
+    this.scene.background = new THREE.Color(0x050814);
+    // Volumetric nocturnal urban fog matching midnight city horizon
+    this.scene.fog = new THREE.FogExp2(0x080d1e, 0.0025);
 
-    this.camera = new THREE.PerspectiveCamera(64, width / height, 0.3, 1450);
+    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.3, 1450);
 
-    // Mandatory IBL via RoomEnvironment so metallic car clearcoat, glass & urban glass towers reflect daylight cleanly
-    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    this.envRenderTarget = this.pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+    // Procedural Nocturnal City HDRI Environment Map for realistic GTA 6 / Monaco reflections on Ferrari clearcoat & helmet
+    const nightHdri = createNightCityHdriEnvironment(this.renderer);
+    this.pmremGenerator = nightHdri.pmrem;
+    this.envRenderTarget = nightHdri.envRT;
     this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.92;
+    this.scene.environmentIntensity = 1.25;
 
-    // Bright sunlit NFS daylight HemisphereLight + crisp DirectionalLight with 2048px PCFSoftShadowMap
-    const hemi = new THREE.HemisphereLight(0xc2e5ff, 0x5c6470, 0.98);
+    // Night Street GP PBR 3-point & atmospheric urban lighting rig
+    const hemi = new THREE.HemisphereLight(0x527cc4, 0x0b1020, 0.72);
     this.scene.add(hemi);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff9ea, 2.65);
-    this.sunLight.position.set(110, 165, 85);
+    this.sunLight = new THREE.DirectionalLight(0xb6d4ff, 1.55);
+    this.sunLight.position.set(110, 155, 85);
     if (!this.isSoftwareGl) {
       this.sunLight.castShadow = true;
       this.sunLight.shadow.mapSize.set(2048, 2048);
       this.sunLight.shadow.camera.near = 10;
-      this.sunLight.shadow.camera.far = 380;
+      this.sunLight.shadow.camera.far = 360;
       const d = 75;
       this.sunLight.shadow.camera.left = -d;
       this.sunLight.shadow.camera.right = d;
       this.sunLight.shadow.camera.top = d;
       this.sunLight.shadow.camera.bottom = -d;
       this.sunLight.shadow.bias = -0.0005;
+      this.sunLight.shadow.normalBias = 0.02;
     }
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
+
+    // GPU Post-Processing Pipeline: UnrealBloomPass (neon/LED/sparks/flames) + Radial Speed Motion Blur + OutputPass
+    if (!this.isSoftwareGl) {
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      const bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(width, height),
+        0.62,
+        0.44,
+        0.74
+      );
+      this.composer.addPass(bloomPass);
+      this.motionBlurPass = new ShaderPass(RadialMotionBlurShader);
+      this.composer.addPass(this.motionBlurPass);
+      this.composer.addPass(new OutputPass());
+    }
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.buildWorld(maxAniso);
 
     const shadowTex = createContactShadowTexture();
-    // Player always drives the iconic SF90 XX Silver-White & Racing Orange supercar;
-    // Rival drives a matching SF90 XX silhouette in Rosso Corsa Red & Gold for clear PvP contrast
-    this.playerRig = createRaceCarRig(0xe4e9f0, 0xff4f17, shadowTex, !this.isSoftwareGl);
-    this.opponentRig = createRaceCarRig(0xdc2626, 0xfacc15, shadowTex, !this.isSoftwareGl);
+    // Mode-exclusive 3D vehicles: Mode 1 = Tuned JDM Drift Coupes | Mode 2 = Scuderia Ferrari F1 Cars
+    if (this.gameMode === 'drift') {
+      this.playerRig = createJdmDriftCarRig(
+        0x0f52ba,
+        0x22d3ee,
+        0x06b6d4,
+        shadowTex,
+        !this.isSoftwareGl,
+        true
+      );
+      this.opponentRig = createJdmDriftCarRig(
+        0xb91c1c,
+        0xfacc15,
+        0xf59e0b,
+        shadowTex,
+        !this.isSoftwareGl,
+        false
+      );
+    } else {
+      this.playerRig = createFerrariF1CarRig(
+        0xdc0000,
+        0xfacc15,
+        0xef4444,
+        shadowTex,
+        !this.isSoftwareGl,
+        true
+      );
+      this.opponentRig = createFerrariF1CarRig(
+        0x1d4ed8,
+        0x22d3ee,
+        0x06b6d4,
+        shadowTex,
+        !this.isSoftwareGl,
+        false
+      );
+    }
+
+    // Attempt to load optional external Supabase .glb/.gltf model + Box3 normalization (4.6m Drift / 5.0m F1, y=0)
+    if (options.customModelUrl) {
+      attachSupabaseF1GltfModel(
+        this.playerRig,
+        options.customModelUrl,
+        !this.isSoftwareGl,
+        this.gameMode === 'drift' ? 4.65 : 5.0
+      );
+    }
 
     this.scene.add(this.playerRig.root);
     this.scene.add(this.opponentRig.root);
+
+    // Pooled Tire Smoke Particles, Golden Titanium Underbody Sparks & Live Rubber Drift Skid Marks
+    this.tireSmoke = new TireSmokeSystem(this.scene, 140);
+    this.skidMarks = new TireSkidMarksSystem(this.scene, 240);
+    this.underbodySparks = new UnderbodySparksSystem(this.scene, 120);
 
     this.resetGridPositions();
 
@@ -2108,30 +2260,32 @@ export class RacingEngine {
       return true;
     };
 
-    // 1. Sunlit Need for Speed Blue Sky Dome
-    const skyTex = createSkyDomeTexture();
+    // 1. Midnight Underground Neon City Sky Dome
+    const skyTex = createNightSkyDomeTexture();
     const skyMesh = new THREE.Mesh(
       new THREE.SphereGeometry(980, 32, 20),
       new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, depthWrite: false, fog: false })
     );
     this.scene.add(skyMesh);
 
-    // 2. Urban City Ground Plane (Concrete City Grid)
-    const urbanGroundTex = createUrbanGroundTexture(maxAniso);
+    // 2. Nocturnal Rain-Dampened Urban Ground Plane
+    const urbanGroundTex = createNightGroundTexture(maxAniso);
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(1700, 1700),
-      new THREE.MeshStandardMaterial({ map: urbanGroundTex, roughness: 0.92, metalness: 0.04 })
+      new THREE.MeshStandardMaterial({ map: urbanGroundTex, roughness: 0.78, metalness: 0.14 })
     );
     ground.rotation.x = -Math.PI / 2;
     ground.position.set(100, 0, 0);
     ground.receiveShadow = !this.isSoftwareGl;
     this.scene.add(ground);
 
-    // 3. Elevated Concrete Urban Sidewalks
-    const sidewalkMat = new THREE.MeshStandardMaterial({
-      color: 0x9aa3af,
-      roughness: 0.88,
-      metalness: 0.04,
+    // 3. Wet Concrete Urban Sidewalks (catch neon light reflections!)
+    const sidewalkMat = new THREE.MeshPhysicalMaterial({
+      color: 0x263042,
+      roughness: 0.42,
+      metalness: 0.14,
+      clearcoat: 0.45,
+      clearcoatRoughness: 0.35,
     });
     const runoffL = new THREE.Mesh(
       buildTrackRibbon(samples, -(TRACK_HALF_WIDTH + 6.5), -TRACK_HALF_WIDTH, 0.04, 0.04, 120),
@@ -2145,12 +2299,18 @@ export class RacingEngine {
     runoffR.receiveShadow = !this.isSoftwareGl;
     this.scene.add(runoffL, runoffR);
 
-    // 4. Urban Street Asphalt Surface (Double-Yellow Center + White Lane Edges)
-    const asphaltTex = createAsphaltTexture(maxAniso);
-    const roadMat = new THREE.MeshStandardMaterial({
-      map: asphaltTex,
-      roughness: 0.78,
-      metalness: 0.1,
+    // 4. Real-Time PBR Wet Reflective Urban Asphalt Surface (Puddles + Tire Marks + Clearcoat Specular)
+    const wetAsphalt = createWetAsphaltTextures(maxAniso);
+    const roadMat = new THREE.MeshPhysicalMaterial({
+      map: wetAsphalt.map,
+      roughnessMap: wetAsphalt.roughnessMap,
+      bumpMap: wetAsphalt.bumpMap,
+      bumpScale: 0.045,
+      roughness: 0.88,
+      metalness: 0.24,
+      clearcoat: 0.94,
+      clearcoatRoughness: 0.12,
+      envMapIntensity: 1.75,
     });
     const roadMesh = new THREE.Mesh(
       buildTrackRibbon(samples, -TRACK_HALF_WIDTH, TRACK_HALF_WIDTH, 0.06, 0.06, 125),
@@ -2159,12 +2319,14 @@ export class RacingEngine {
     roadMesh.receiveShadow = !this.isSoftwareGl;
     this.scene.add(roadMesh);
 
-    // 5. Red & White Street Racing Curbs along both edges
+    // 5. Wet Neon-Lit Street Racing Curbs along both edges
     const curbTex = createCurbTexture(maxAniso);
-    const curbMat = new THREE.MeshStandardMaterial({
+    const curbMat = new THREE.MeshPhysicalMaterial({
       map: curbTex,
-      roughness: 0.68,
-      metalness: 0.06,
+      roughness: 0.36,
+      metalness: 0.12,
+      clearcoat: 0.55,
+      clearcoatRoughness: 0.25,
     });
     const curbLeft = new THREE.Mesh(
       buildTrackRibbon(samples, -(TRACK_HALF_WIDTH + 1.55), -TRACK_HALF_WIDTH + 0.12, 0.075, 0.12, 180),
@@ -2326,10 +2488,17 @@ export class RacingEngine {
     towerR.position.x = span;
     gantry.add(towerR);
 
-    const bannerTex = createGantryBannerTexture(maxAniso);
+    const bannerTex = createUndergroundGantryTexture(maxAniso);
     const bridge = new THREE.Mesh(
       new THREE.BoxGeometry(span * 2 + 1.2, 2.35, 1.3),
-      new THREE.MeshStandardMaterial({ map: bannerTex, roughness: 0.4, metalness: 0.25 })
+      new THREE.MeshStandardMaterial({
+        map: bannerTex,
+        emissiveMap: bannerTex,
+        emissive: 0xffffff,
+        emissiveIntensity: 1.05,
+        roughness: 0.35,
+        metalness: 0.25,
+      })
     );
     bridge.position.set(0, 9.5, 0);
     gantry.add(bridge);
@@ -2358,6 +2527,141 @@ export class RacingEngine {
       gantry.add(bulb);
     }
     this.scene.add(gantry);
+
+    // 8B. Animated Start-Line Referee with Flags + Dedicated Marshal Spotlight
+    const refX = startSample.x + startSample.nx * 0.4;
+    const refZ = startSample.z + startSample.nz * 0.4 - startSample.tz * 4.2;
+    this.starterReferee = createStarterRefereeRig(refX, refZ, startAngle + Math.PI, checkTex);
+    this.scene.add(this.starterReferee.root);
+
+    // 8C. Spectator Crowd Behind Protective Barriers + Real-Time Camera Flashes
+    this.crowdFlashes = createCrowdAndFlashes(this.scene, samples, railOffset, this.isSoftwareGl);
+
+    // 8D. Urban Neon Accent PointLights along Start Straight & Drift Corners (reflecting on wet asphalt!)
+    const urbanLights: Array<[number, number, number, number, number, number]> = [
+      [startSample.x - 10, 7.5, startSample.z + 6, 0x22d3ee, 28, 42],
+      [startSample.x + 10, 7.5, startSample.z - 8, 0xec4899, 28, 42],
+      [startSample.x, 8.5, startSample.z + 18, 0xf59e0b, 22, 38],
+      [52, 8.5, -210, 0x06b6d4, 24, 48],
+      [198, 8.5, -145, 0xf43f5e, 24, 48],
+      [128, 8.5, -12, 0xa855f7, 24, 48],
+      [172, 8.5, 215, 0x22d3ee, 24, 48],
+    ];
+    for (const [lx, ly, lz, hex, intensity, dist] of urbanLights) {
+      const pl = new THREE.PointLight(hex, intensity, dist, 1.5);
+      pl.position.set(lx, ly, lz);
+      this.scene.add(pl);
+    }
+
+    // 8E. Mode-exclusive Glowing Street Billboards
+    const billboardConfigs: Array<{ x: number; y: number; z: number; yaw: number; title: string; sub: string; hex: string }> =
+      this.gameMode === 'drift'
+        ? [
+            { x: -17.5, y: 8.5, z: -26, yaw: Math.PI * 0.5, title: 'DRIFT KING', sub: 'UNDERGROUND CLUB', hex: '#06b6d4' },
+            { x: 17.5, y: 8.5, z: -58, yaw: -Math.PI * 0.5, title: 'NITRO NOS', sub: 'TOKYO MIDNIGHT', hex: '#ec4899' },
+            { x: -17.5, y: 9.0, z: -102, yaw: Math.PI * 0.5, title: 'TURBO GP', sub: 'WET ASPHALT PRO', hex: '#f59e0b' },
+            { x: 17.5, y: 8.5, z: 32, yaw: -Math.PI * 0.5, title: 'JDM TUNERS', sub: 'STREET CIRCUIT', hex: '#a855f7' },
+          ]
+        : [
+            { x: -17.5, y: 8.5, z: -26, yaw: Math.PI * 0.5, title: 'SCUDERIA F1', sub: 'NIGHT STREET GP', hex: '#ef4444' },
+            { x: 17.5, y: 8.5, z: -58, yaw: -Math.PI * 0.5, title: 'DRS ZONE', sub: 'ERS OVERTAKE +3X', hex: '#10b981' },
+            { x: -17.5, y: 9.0, z: -102, yaw: Math.PI * 0.5, title: 'PIRELLI P-ZERO', sub: 'MONACO · VEGAS GP', hex: '#facc15' },
+            { x: 17.5, y: 8.5, z: 32, yaw: -Math.PI * 0.5, title: 'PIT LANE 80', sub: 'OFFICIAL FIA CIRCUIT', hex: '#06b6d4' },
+          ];
+    const boardGeo = new THREE.BoxGeometry(11.5, 4.3, 0.45);
+    for (const bc of billboardConfigs) {
+      const bTex = createNeonBillboardTexture(bc.title, bc.sub, bc.hex, maxAniso);
+      const bMat = new THREE.MeshStandardMaterial({
+        map: bTex,
+        emissiveMap: bTex,
+        emissive: 0xffffff,
+        emissiveIntensity: 1.5,
+        roughness: 0.25,
+      });
+      const board = new THREE.Mesh(boardGeo, bMat);
+      board.position.set(bc.x, bc.y, bc.z);
+      board.rotation.y = bc.yaw;
+      this.scene.add(board);
+    }
+
+    // 8F. F1-EXCLUSIVE SCENERY: Metallic FIA Catch-Fencing, Parallel Pit Lane (80 km/h) & Glowing DRS Zones
+    if (this.gameMode === 'f1') {
+      const fencePostGeo = new THREE.CylinderGeometry(0.08, 0.09, 3.6, 6);
+      const fencePostMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.85, roughness: 0.3 });
+      const fenceGroup = new THREE.Group();
+      for (let i = 0; i < samples.length; i += 6) {
+        const s = samples[i];
+        const yaw = Math.atan2(s.tx, s.tz);
+        const pL = new THREE.Mesh(fencePostGeo, fencePostMat);
+        pL.position.set(s.x - s.nx * (railOffset + 0.15), 2.9, s.z - s.nz * (railOffset + 0.15));
+        fenceGroup.add(pL);
+        if (!isSampleInGaps(i, this.circuit.innerBarrierGaps)) {
+          const pR = new THREE.Mesh(fencePostGeo, fencePostMat);
+          pR.position.set(s.x + s.nx * (railOffset + 0.15), 2.9, s.z + s.nz * (railOffset + 0.15));
+          pR.rotation.y = yaw;
+          fenceGroup.add(pR);
+        }
+      }
+      const catchRailL = new THREE.Mesh(
+        buildGuardRailRibbon(samples, -railOffset, 1.45, 3.8),
+        new THREE.MeshBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.14, wireframe: true })
+      );
+      fenceGroup.add(catchRailL);
+      this.scene.add(fenceGroup);
+
+      // Parallel F1 Pit Lane along the outer edge of the Main Straight
+      const pitGroup = new THREE.Group();
+      const pitRoad = new THREE.Mesh(
+        new THREE.PlaneGeometry(7.2, 136),
+        new THREE.MeshPhysicalMaterial({
+          color: 0x161b26,
+          roughness: 0.48,
+          metalness: 0.18,
+          clearcoat: 0.65,
+          clearcoatRoughness: 0.25,
+        })
+      );
+      pitRoad.rotation.x = -Math.PI / 2;
+      pitRoad.position.set(-18.2, 0.068, -18);
+      pitGroup.add(pitRoad);
+
+      const garageMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5, metalness: 0.5 });
+      const pitRedGlow = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 2.2 });
+      const pitCyanGlow = new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x22d3ee, emissiveIntensity: 2.2 });
+      for (let pz = 34; pz >= -72; pz -= 16) {
+        const bay = new THREE.Mesh(new THREE.BoxGeometry(5.5, 4.6, 13.5), garageMat);
+        bay.position.set(-24.4, 2.3, pz);
+        pitGroup.add(bay);
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.28, 12.6), pz > -18 ? pitRedGlow : pitCyanGlow);
+        strip.position.set(-21.6, 4.2, pz);
+        pitGroup.add(strip);
+      }
+
+      // Glowing DRS Zone floor strips on Main Straight & Back Return
+      const drsGlowMat = new THREE.MeshBasicMaterial({
+        color: 0x10b981,
+        transparent: true,
+        opacity: 0.45,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const drsIdxRanges: Array<[number, number]> = [
+        [8, 58],
+        [268, 326],
+      ];
+      for (const [sA, sB] of drsIdxRanges) {
+        for (let k = sA; k <= sB; k += 4) {
+          const s = samples[k % samples.length];
+          const yaw = Math.atan2(s.tx, s.tz);
+          const strip = new THREE.Mesh(new THREE.PlaneGeometry(TRACK_HALF_WIDTH * 1.82, 0.48), drsGlowMat);
+          strip.rotation.x = -Math.PI / 2;
+          strip.rotation.z = -yaw;
+          strip.position.set(s.x, 0.09, s.z);
+          pitGroup.add(strip);
+        }
+      }
+      this.scene.add(pitGroup);
+    }
 
     // 9. TWO ILLUMINATED HIGH-SPEED URBAN SHORTCUTS (PARKING GARAGE VIADUCT + JUMP RAMP)
     const shortcutConcreteMat = new THREE.MeshStandardMaterial({
@@ -2786,17 +3090,38 @@ export class RacingEngine {
       }
     }
 
-    // 11. DOWNTOWN SKYSCRAPERS & CITY BLOCKS (Glass, Steel & Concrete Towers)
-    const facadeGlassTex = createBuildingFacadeTexture('glass', maxAniso);
-    const facadeSteelTex = createBuildingFacadeTexture('steel', maxAniso);
-    const facadeConcreteTex = createBuildingFacadeTexture('concrete', maxAniso);
+    // 11. ILLUMINATED NIGHTTIME DOWNTOWN SKYSCRAPERS & CITY BLOCKS (Lit Windows + Neon Crowns)
+    const nightGlass = createNightBuildingTextures('glass', maxAniso);
+    const nightSteel = createNightBuildingTextures('steel', maxAniso);
+    const nightConcrete = createNightBuildingTextures('concrete', maxAniso);
 
     const buildingMats = [
-      new THREE.MeshStandardMaterial({ map: facadeGlassTex, roughness: 0.24, metalness: 0.62 }),
-      new THREE.MeshStandardMaterial({ map: facadeSteelTex, roughness: 0.42, metalness: 0.45 }),
-      new THREE.MeshStandardMaterial({ map: facadeConcreteTex, roughness: 0.78, metalness: 0.12 }),
+      new THREE.MeshStandardMaterial({
+        map: nightGlass.map,
+        emissiveMap: nightGlass.emissiveMap,
+        emissive: 0xffffff,
+        emissiveIntensity: 1.35,
+        roughness: 0.22,
+        metalness: 0.65,
+      }),
+      new THREE.MeshStandardMaterial({
+        map: nightSteel.map,
+        emissiveMap: nightSteel.emissiveMap,
+        emissive: 0xffffff,
+        emissiveIntensity: 1.25,
+        roughness: 0.38,
+        metalness: 0.48,
+      }),
+      new THREE.MeshStandardMaterial({
+        map: nightConcrete.map,
+        emissiveMap: nightConcrete.emissiveMap,
+        emissive: 0xffffff,
+        emissiveIntensity: 1.15,
+        roughness: 0.68,
+        metalness: 0.16,
+      }),
     ];
-    const roofCapMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72, metalness: 0.3 });
+    const roofCapMat = new THREE.MeshStandardMaterial({ color: 0x0b1120, roughness: 0.72, metalness: 0.35 });
 
     // Generate dense urban city blocks around and inside the street circuit with strict clearance
     const buildingSpecs: Array<{ x: number; z: number; w: number; d: number; h: number; matIdx: number; yaw: number }> = [];
@@ -2891,11 +3216,14 @@ export class RacingEngine {
       this.scene.add(capInst);
     }
 
-    // 12. Distant Downtown Metropolis Skyline Ring (Epic Sunlit NFS Horizon Towers)
+    // 12. Distant Nocturnal Metropolis Skyline Ring (Illuminated Horizon Towers)
     const skylineCount = 38;
     const skylineMat = new THREE.MeshStandardMaterial({
-      map: facadeGlassTex,
-      color: 0xcbdcf0,
+      map: nightGlass.map,
+      emissiveMap: nightGlass.emissiveMap,
+      emissive: 0x93c5fd,
+      emissiveIntensity: 0.85,
+      color: 0x1e293b,
       roughness: 0.35,
       metalness: 0.5,
     });
@@ -2954,6 +3282,19 @@ export class RacingEngine {
     this.pAirborne = false;
     this.pJumpBonusGiven = false;
     this.pRampPeakCrossed = false;
+    this.pLapStartMs = 0;
+    this.pBestLapMs = null;
+    this.pPenaltyMs = 0;
+    this.pJumpStartTriggered = false;
+    this.pTrackLimitsCount = 0;
+    this.pTrackLimitsCooldown = 0;
+    this.pInDrsZone = false;
+    this.pDrsOpen = false;
+    this.pInPitLane = false;
+    this.pStewardAlert = null;
+    this.pStewardAlertTimer = 0;
+    this.f1LightsLit = 0;
+    this.f1RedLightsActive = false;
 
     this.oppX = gridSample.x + gridSample.nx * oppLat;
     this.oppY = 0.06;
@@ -2998,37 +3339,64 @@ export class RacingEngine {
     this.audio.setMuted(muted);
   }
 
-  public setCountdownStage(stage: 'waiting' | '3' | '2' | '1' | 'go') {
-    if (stage === '3') this.audio.playBeep(false);
-    if (stage === '2') this.audio.playBeep(false);
-    if (stage === '1') this.audio.playBeep(false);
-    if (stage === 'go') this.audio.playBeep(true);
+  /** Official Formula 1 5-Red-Lights Start Procedure (lights 1..5 on sequentially, then ALL OUT for Lights Out!) */
+  public setF1LightsSequence(redLightsLit: number, lightsOut = false) {
+    const clamped = Math.max(0, Math.min(5, Math.round(redLightsLit)));
+    if (clamped > this.f1LightsLit && !lightsOut) {
+      this.audio.playBeep(false);
+    }
+    if (lightsOut && this.f1RedLightsActive) {
+      this.audio.playBeep(true);
+    }
 
-    const redCount = stage === '3' ? 2 : stage === '2' ? 4 : stage === '1' ? 5 : 0;
-    const isGo = stage === 'go';
+    this.f1LightsLit = lightsOut ? 0 : clamped;
+    this.f1RedLightsActive = !lightsOut && clamped > 0;
+    this.countdownStage = lightsOut
+      ? 'go'
+      : clamped === 0
+        ? 'waiting'
+        : clamped <= 2
+          ? '3'
+          : clamped <= 4
+            ? '2'
+            : '1';
 
     this.gantryLightMats.forEach((mat, idx) => {
-      if (isGo) {
-        mat.color.setHex(0x22c55e);
-        mat.emissive.setHex(0x22c55e);
-        mat.emissiveIntensity = 3.2;
-      } else if (idx < redCount) {
-        mat.color.setHex(0xef4444);
-        mat.emissive.setHex(0xef4444);
-        mat.emissiveIntensity = 3.0;
+      if (!lightsOut && idx < clamped) {
+        mat.color.setHex(0xff1122);
+        mat.emissive.setHex(0xff0019);
+        mat.emissiveIntensity = 4.6;
       } else {
-        mat.color.setHex(0x334155);
-        mat.emissive.setHex(0x111827);
-        mat.emissiveIntensity = 0.2;
+        // In official F1 rules, LIGHTS OUT means all 5 red pods extinguish simultaneously!
+        mat.color.setHex(0x1e293b);
+        mat.emissive.setHex(0x090d16);
+        mat.emissiveIntensity = 0.15;
       }
     });
   }
 
+  public setCountdownStage(stage: 'waiting' | '3' | '2' | '1' | 'go') {
+    if (stage === 'waiting') {
+      this.setF1LightsSequence(0, false);
+    } else if (stage === '3') {
+      this.setF1LightsSequence(2, false);
+    } else if (stage === '2') {
+      this.setF1LightsSequence(4, false);
+    } else if (stage === '1') {
+      this.setF1LightsSequence(5, false);
+    } else {
+      this.setF1LightsSequence(0, true);
+    }
+  }
+
   public startRace() {
     this.audio.unlock();
+    this.f1RedLightsActive = false;
+    this.f1LightsLit = 0;
     if (!this.raceStarted) {
       this.raceStarted = true;
       this.raceStartLocalMs = performance.now();
+      this.pLapStartMs = this.raceStartLocalMs;
     }
   }
 
@@ -3081,6 +3449,7 @@ export class RacingEngine {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    this.composer?.setSize(width, height);
   }
 
   private findNearestSample(x: number, z: number, hintIdx: number): number {
@@ -3119,21 +3488,85 @@ export class RacingEngine {
   }
 
   private stepPlayerPhysics(dt: number) {
+    // Decay FIA steward alert & track-limit cooldown
+    if (this.pStewardAlertTimer > 0) {
+      this.pStewardAlertTimer = Math.max(0, this.pStewardAlertTimer - dt);
+      if (this.pStewardAlertTimer === 0) this.pStewardAlert = null;
+    }
+    if (this.pTrackLimitsCooldown > 0) {
+      this.pTrackLimitsCooldown = Math.max(0, this.pTrackLimitsCooldown - dt);
+    }
+
+    // OFFICIAL F1 RULE (Mode 2 only): Jump Start (Queima de Largada) detection while red lights are illuminated!
+    if (
+      this.gameMode === 'f1' &&
+      this.f1RedLightsActive &&
+      !this.raceStarted &&
+      this.controls.accelerate &&
+      !this.pJumpStartTriggered
+    ) {
+      this.pJumpStartTriggered = true;
+      this.pPenaltyMs += 5000;
+      this.pStewardAlert = 'QUEIMA DE LARGADA! PENALIDADE +5.0s';
+      this.pStewardAlertTimer = 4.2;
+      this.audio.playBeep(false);
+    }
+
     const canDrive = this.raceStarted && !this.pFinished;
     const accelIn = canDrive && this.controls.accelerate ? 1 : 0;
     const brakeIn = canDrive && this.controls.brake ? 1 : 0;
-    // Looking down +Z, +rotation.y turns LEFT (+X), -rotation.y turns RIGHT (-X)
-    const steerIn = canDrive ? (this.controls.left ? 1 : 0) - (this.controls.right ? 1 : 0) : 0;
+    // Support BOTH continuous analog steering wheel (-1..+1) AND digital keys (A/D / Arrows)
+    const digitalSteer = (this.controls.left ? 1 : 0) - (this.controls.right ? 1 : 0);
+    const rawSteerIn =
+      typeof this.controls.steerAnalog === 'number' && Math.abs(this.controls.steerAnalog) > 0.02
+        ? THREE.MathUtils.clamp(this.controls.steerAnalog, -1, 1)
+        : digitalSteer;
+    const steerIn = canDrive ? rawSteerIn : 0;
 
-    // Nitro resource management
-    const wantsNitro = canDrive && this.controls.nitro && this.pNitro > 4 && (accelIn > 0 || this.pSpeed > 8);
+    // Track / Shortcut / DRS / Pit Lane surface query
+    const sampleIdx = this.findNearestSample(this.px, this.pz, this.pSampleIdx);
+    this.pSampleIdx = sampleIdx;
+    const sample = this.circuit.samples[sampleIdx];
+    const relX = this.px - sample.x;
+    const relZ = this.pz - sample.z;
+    const latOffset = relX * sample.nx + relZ * sample.nz;
+
+    // F1-only DRS Zones & Pit Lane corridor
+    this.pInDrsZone =
+      this.gameMode === 'f1' &&
+      !this.pActiveShortcut &&
+      ((sample.t >= 0.02 && sample.t <= 0.145) || (sample.t >= 0.635 && sample.t <= 0.78));
+
+    this.pInPitLane =
+      this.gameMode === 'f1' &&
+      !this.pActiveShortcut &&
+      this.px < -13.2 &&
+      this.px > -22.8 &&
+      this.pz > -88 &&
+      this.pz < 52;
+
+    // ERS Battery / Turbo Overtake management (recharges 3x faster inside DRS zones & Pit Lane!)
+    const wantsNitro =
+      canDrive &&
+      !this.pInPitLane &&
+      this.controls.nitro &&
+      this.pNitro > 4 &&
+      (accelIn > 0 || this.pSpeed > 8);
     if (wantsNitro) {
       this.pNitroActive = true;
-      this.pNitro = Math.max(0, this.pNitro - 28 * dt);
+      this.pNitro = Math.max(0, this.pNitro - 23 * dt);
     } else {
       this.pNitroActive = false;
-      this.pNitro = Math.min(100, this.pNitro + (this.raceStarted ? 9.5 : 20) * dt);
+      const drsBonus = this.pInDrsZone ? 26 : 0;
+      const pitBonus = this.pInPitLane ? 45 : 0;
+      const driftHarvest = this.pLateralSlip > 0.25 ? 12 * this.pLateralSlip : 0;
+      const brakeHarvest = brakeIn > 0 && this.pSpeed > 15 ? 16 : 0;
+      this.pNitro = Math.min(
+        100,
+        this.pNitro + ((this.raceStarted ? 7.5 : 20) + drsBonus + pitBonus + driftHarvest + brakeHarvest) * dt
+      );
     }
+    this.pDrsOpen = canDrive && !this.pBraking && (this.pInDrsZone || this.pNitroActive) && this.pSpeed > 32;
 
     const fx = Math.sin(this.pHeading);
     const fz = Math.cos(this.pHeading);
@@ -3144,18 +3577,10 @@ export class RacingEngine {
     let forwardSpeed = this.pVx * fx + this.pVz * fz;
     let lateralSpeed = this.pVx * lx + this.pVz * lz;
 
-    // Smooth steering wheel response (slightly reduced max lock at extreme speeds for stability)
-    const speedNorm = Math.min(1, Math.abs(forwardSpeed) / 76);
-    const maxSteer = 1.0 - speedNorm * 0.34;
-    this.pSteerAngle = THREE.MathUtils.damp(this.pSteerAngle, steerIn * maxSteer, 11, dt);
-
-    // Track / Shortcut surface query
-    const sampleIdx = this.findNearestSample(this.px, this.pz, this.pSampleIdx);
-    this.pSampleIdx = sampleIdx;
-    const sample = this.circuit.samples[sampleIdx];
-    const relX = this.px - sample.x;
-    const relZ = this.pz - sample.z;
-    const latOffset = relX * sample.nx + relZ * sample.nz;
+    // Razor-sharp F1 steering response
+    const speedNorm = Math.min(1, Math.abs(forwardSpeed) / 92);
+    const maxSteer = 1.0 - speedNorm * 0.26;
+    this.pSteerAngle = THREE.MathUtils.damp(this.pSteerAngle, steerIn * maxSteer, 13.5, dt);
 
     // Detect shortcut entry or continuation
     if (this.pActiveShortcut) {
@@ -3178,46 +3603,100 @@ export class RacingEngine {
     }
 
     const inShortcut = this.pActiveShortcut !== null;
-    const onCurbOrGrass = !inShortcut && Math.abs(latOffset) > TRACK_HALF_WIDTH + 0.15;
+    const onCurbOrGrass = !inShortcut && !this.pInPitLane && Math.abs(latOffset) > TRACK_HALF_WIDTH + 0.15;
 
-    // Progressive Acceleration, Nitro Thrust, Braking & Reverse
-    const maxForward = this.pNitroActive ? 95 : onCurbOrGrass ? 58 : 77; // 77 m/s ≈ 277 KM/H, 95 m/s ≈ 342 KM/H
-    const maxReverse = -18;
+    // OFFICIAL F1 RULE (Mode 2 only): Track Limits (4 wheels outside white boundary line -> +5s penalty on 3rd strike!)
+    const overWhiteLine =
+      this.gameMode === 'f1' && !inShortcut && !this.pInPitLane && Math.abs(latOffset) > TRACK_HALF_WIDTH - 0.55;
+    if (canDrive && overWhiteLine && this.pSpeed > 18 && this.pTrackLimitsCooldown <= 0) {
+      this.pTrackLimitsCount += 1;
+      this.pTrackLimitsCooldown = 2.8;
+      if (this.pTrackLimitsCount % 3 === 0) {
+        this.pPenaltyMs += 5000;
+        this.pStewardAlert = `TRACK LIMITS (${this.pTrackLimitsCount})! PENALIDADE +5.0s`;
+      } else {
+        this.pStewardAlert = `ALERTA TRACK LIMITS (${this.pTrackLimitsCount % 3}/3)`;
+      }
+      this.pStewardAlertTimer = 3.2;
+    }
+
+    // Mode-specific speed profiles: Mode 1 Drift Street vs Mode 2 F1 Grand Prix
+    const pitMaxMs = 22.2; // 80 km/h Pit Lane speed limit
+    const baseTopMs = this.gameMode === 'f1' ? 88 : 78;
+    const maxForward = this.pInPitLane
+      ? pitMaxMs
+      : this.pNitroActive
+        ? this.gameMode === 'f1'
+          ? 106
+          : 102
+        : this.pInDrsZone
+          ? 95
+          : onCurbOrGrass
+            ? 60
+            : baseTopMs;
+    const maxReverse = -20;
     this.pBraking = brakeIn > 0 && forwardSpeed > 1.5;
 
     if (accelIn > 0 && !this.pAirborne) {
-      const accelForce = this.pNitroActive ? 46 : 27.5 * (1 - Math.max(0, forwardSpeed / (maxForward * 1.18)) * 0.55);
+      const accelForce = this.pNitroActive
+        ? 64
+        : 36.5 * (1 - Math.max(0, forwardSpeed / (maxForward * 1.16)) * 0.48);
       forwardSpeed += accelForce * dt;
+    } else if (this.pNitroActive && !this.pAirborne) {
+      forwardSpeed += 52 * dt;
     }
 
     if (brakeIn > 0 && !this.pAirborne) {
       if (forwardSpeed > 1.2) {
-        forwardSpeed = Math.max(0, forwardSpeed - 48 * dt);
+        // Light brake tap while steering initiates a drift without killing all forward momentum
+        const brakeDecel = Math.abs(steerIn) > 0.35 && forwardSpeed > 22 ? 26 : 48;
+        forwardSpeed = Math.max(0, forwardSpeed - brakeDecel * dt);
       } else {
         forwardSpeed = Math.max(maxReverse, forwardSpeed - 18 * dt);
       }
     }
 
-    // Natural rolling & aerodynamic drag (lighter drag while flying off jump ramp)
-    const drag = this.pAirborne ? 0.06 : onCurbOrGrass ? 1.35 : accelIn > 0 ? 0.16 : 0.48;
+    // Natural rolling & aerodynamic drag
+    const drag = this.pAirborne ? 0.06 : onCurbOrGrass ? 1.35 : accelIn > 0 || this.pNitroActive ? 0.14 : 0.46;
     forwardSpeed *= Math.exp(-drag * dt);
     if (forwardSpeed > maxForward && !this.pAirborne) {
-      forwardSpeed = THREE.MathUtils.damp(forwardSpeed, maxForward, 3.2, dt);
+      forwardSpeed = THREE.MathUtils.damp(forwardSpeed, maxForward, 2.8, dt);
     }
 
-    // Steering angular velocity + subtle drift slip in fast corners
+    // Responsive Underground Drift Physics: controlled rear traction loss + counter-steer stability
+    const initiatingDrift =
+      !this.pAirborne &&
+      Math.abs(this.pSteerAngle) > 0.36 &&
+      Math.abs(forwardSpeed) > 22 &&
+      (brakeIn > 0 || Math.abs(this.pSteerAngle) > 0.56 || Math.abs(lateralSpeed) > 3.6);
+
     if (Math.abs(forwardSpeed) > 0.35) {
-      const steerFactor = Math.min(1, Math.abs(forwardSpeed) / 14);
+      const steerFactor = Math.min(1, Math.abs(forwardSpeed) / 13);
       const turnDir = forwardSpeed >= 0 ? 1 : -1;
       const airTurnScale = this.pAirborne ? 0.25 : 1.0;
-      const yawRate = this.pSteerAngle * 1.76 * steerFactor * turnDir * airTurnScale;
+      const driftYawBoost = initiatingDrift ? 1.24 : 1.0;
+      const yawRate = this.pSteerAngle * 1.82 * steerFactor * turnDir * airTurnScale * driftYawBoost;
       this.pHeading += yawRate * dt;
+
+      // Kick the rear tail smoothly outward during high-speed cornering/braking drifts
+      if (initiatingDrift) {
+        const kickDir = -Math.sign(this.pSteerAngle);
+        const kickStrength = (brakeIn > 0 ? 14.5 : 8.5) * Math.min(1, Math.abs(forwardSpeed) / 55);
+        lateralSpeed += kickDir * kickStrength * dt;
+      }
     }
 
-    // Lateral grip (slightly softer when cornering fast -> controllable GT drift!)
-    const isHardCorner = Math.abs(this.pSteerAngle) > 0.45 && Math.abs(forwardSpeed) > 34;
-    const grip = this.pAirborne ? 1.2 : onCurbOrGrass ? 4.2 : isHardCorner ? 5.6 : 9.4;
-    lateralSpeed *= Math.exp(-grip * dt);
+    // Dynamic lateral grip: drops smoothly during controlled drifts so car slides cleanly around hairpins
+    const grip = this.pAirborne
+      ? 1.1
+      : onCurbOrGrass
+        ? 4.0
+        : initiatingDrift
+          ? 2.85
+          : Math.abs(lateralSpeed) > 4.2
+            ? 4.6
+            : 9.2;
+    lateralSpeed = THREE.MathUtils.clamp(lateralSpeed * Math.exp(-grip * dt), -24, 24);
 
     // Recompose world velocity along updated heading
     const nfx = Math.sin(this.pHeading);
@@ -3289,7 +3768,8 @@ export class RacingEngine {
       const rX = this.px - s.x;
       const rZ = this.pz - s.z;
       const postLat = rX * s.nx + rZ * s.nz;
-      const wallLimit = TRACK_HALF_WIDTH + 1.35;
+      const inPitCorridorZ = this.gameMode === 'f1' && this.pz > -88 && this.pz < 52 && this.px < 2;
+      const wallLimit = postLat < 0 && inPitCorridorZ ? TRACK_HALF_WIDTH + 9.2 : TRACK_HALF_WIDTH + 1.35;
       const openInnerMouth = postLat > 0 && isSampleInGaps(postIdx, this.circuit.innerBarrierGaps);
 
       if (Math.abs(postLat) > wallLimit && !openInnerMouth) {
@@ -3392,11 +3872,20 @@ export class RacingEngine {
           (this.pCheckpointMask & 8 ? 1 : 0);
         if (sectorsHit >= 3) {
           this.pCheckpointMask = 0;
+          const nowMs = performance.now();
+          if (this.pLapStartMs > 0) {
+            const lapTime = Math.max(1000, Math.round(nowMs - this.pLapStartMs));
+            if (this.pBestLapMs === null || lapTime < this.pBestLapMs) {
+              this.pBestLapMs = lapTime;
+            }
+          }
+          this.pLapStartMs = nowMs;
+
           if (this.pLap >= this.totalLaps) {
             this.pTotalProgress = this.totalLaps;
             if (!this.pFinished) {
               this.pFinished = true;
-              const elapsed = Math.max(1000, Math.round(performance.now() - this.raceStartLocalMs));
+              const elapsed = Math.max(1000, Math.round(nowMs - this.raceStartLocalMs)) + this.pPenaltyMs;
               this.pFinishTimeMs = elapsed;
               this.callbacks.onFinish?.(elapsed);
             }
@@ -3413,35 +3902,78 @@ export class RacingEngine {
       this.pTotalProgress = Math.max(0, this.pLap - 1 + lapFrac);
     }
 
-    // Track tire slip intensity for realistic corner tire screech audio
+    // Track tire slip intensity, live drift angle & score, and emit realistic rear tire smoke + rubber skid marks!
+    const slipAngleRad =
+      this.pSpeed > 8 ? Math.atan2(Math.abs(lateralSpeed), Math.max(6, Math.abs(forwardSpeed))) : 0;
+    const slipDeg = THREE.MathUtils.radToDeg(slipAngleRad);
+    this.pDriftAngleDeg = THREE.MathUtils.damp(this.pDriftAngleDeg, this.pAirborne ? 0 : slipDeg, 10, dt);
+
     const rawSlip = this.pAirborne
       ? 0
-      : Math.abs(lateralSpeed) > 3.2 && this.pSpeed > 18
-        ? Math.min(1, (Math.abs(lateralSpeed) - 3.2) / 14)
-        : Math.abs(this.pSteerAngle) > 0.45 && this.pSpeed > 26
-          ? Math.min(0.85, (Math.abs(this.pSteerAngle) - 0.42) * (this.pSpeed / 48))
+      : Math.abs(lateralSpeed) > 2.4 && this.pSpeed > 15
+        ? Math.min(1, (Math.abs(lateralSpeed) - 2.4) / 11)
+        : Math.abs(this.pSteerAngle) > 0.42 && this.pSpeed > 24
+          ? Math.min(0.88, (Math.abs(this.pSteerAngle) - 0.38) * (this.pSpeed / 44))
           : 0;
-    this.pLateralSlip = THREE.MathUtils.damp(this.pLateralSlip, rawSlip, 12, dt);
+    this.pLateralSlip = THREE.MathUtils.damp(this.pLateralSlip, rawSlip, 11, dt);
 
-    // Exhaust backfire pops on throttle lift-off, hard braking, gear shifts, or Nitro release
+    const isActivelyDrifting = !this.pAirborne && (this.pLateralSlip > 0.24 || this.pDriftAngleDeg > 11) && this.pSpeed > 16;
+    if (isActivelyDrifting && canDrive) {
+      this.pDriftScore += Math.round((this.pDriftAngleDeg * 2.2 + this.pSpeed * 0.9) * dt * 10);
+    }
+
+    // Emit billowing rear tire smoke during drifts or hard launches + lay dark rubber drift marks on wet asphalt
+    const launchBurnout = canDrive && accelIn > 0 && this.pSpeed > 1 && this.pSpeed < 16 ? 0.55 : 0;
+    const smokeIntensity = Math.max(this.pLateralSlip, launchBurnout);
+    if (smokeIntensity > 0.2 && !this.pAirborne) {
+      const smokeTint = this.pNitroActive ? 0xbae6fd : 0xdce4f2;
+      this.tireSmoke.emitFromRearTires(
+        this.px,
+        this.py,
+        this.pz,
+        this.pHeading,
+        this.pVx,
+        this.pVz,
+        smokeIntensity,
+        dt,
+        smokeTint
+      );
+    }
+    this.skidMarks.layDriftMarks(this.px, this.py, this.pz, this.pHeading, isActivelyDrifting);
+
+    // Emit Golden Titanium Underbody Sparks in F1 Grand Prix mode (> 195 km/h or kerbs)
+    const speedKmhNow = Math.round(this.pSpeed * 3.6);
+    if (this.gameMode === 'f1' && !this.pAirborne && (speedKmhNow > 195 || (onCurbOrGrass && speedKmhNow > 120))) {
+      const sparkIntensity = Math.min(
+        1,
+        Math.max(0, (speedKmhNow - 190) / 140) + (this.pNitroActive ? 0.45 : 0) + (onCurbOrGrass ? 0.35 : 0)
+      );
+      this.underbodySparks.emit(this.px, this.py, this.pz, this.pHeading, this.pSpeed, sparkIntensity, dt);
+    }
+
+    // Exhaust backfire pops on throttle lift-off, hard braking, gear shifts, or Turbo release
     this.pBackfireCooldown = Math.max(0, this.pBackfireCooldown - dt);
     this.pBackfireFlashTimer = Math.max(0, this.pBackfireFlashTimer - dt);
 
-    const speedKmhNow = Math.round(this.pSpeed * 3.6);
-    const currGear =
+    // Mode-specific Transmission: 8-Speed F1 Seamless Gearbox vs 6-Speed JDM Street Drift Gearbox
+    const gearThresholds =
+      this.gameMode === 'f1'
+        ? [0, 62, 108, 152, 198, 242, 286, 326, 395]
+        : [0, 65, 118, 170, 224, 280, 385];
+    const maxGear = this.gameMode === 'f1' ? 8 : 6;
+    let currGear = 1;
+    for (let g = 1; g <= maxGear; g++) {
+      if (speedKmhNow >= gearThresholds[g - 1]) currGear = g;
+    }
+    const gMin = gearThresholds[currGear - 1];
+    const gMax = gearThresholds[currGear];
+    const rawRpm =
       speedKmhNow < 5
-        ? 1
-        : speedKmhNow < 65
-          ? 1
-          : speedKmhNow < 115
-            ? 2
-            : speedKmhNow < 165
-              ? 3
-              : speedKmhNow < 220
-                ? 4
-                : speedKmhNow < 275
-                  ? 5
-                  : 6;
+        ? accelIn > 0
+          ? 0.72
+          : 0.24
+        : THREE.MathUtils.clamp((speedKmhNow - gMin) / Math.max(18, gMax - gMin), 0.22, 1.0);
+    this.pRpmRatio = THREE.MathUtils.damp(this.pRpmRatio, rawRpm, 14, dt);
 
     if (canDrive) {
       const liftedThrottle = this.pWasAccelerating && accelIn === 0 && speedKmhNow > 85;
@@ -3471,13 +4003,14 @@ export class RacingEngine {
       this.py,
       this.pz,
       this.pHeading,
-      this.pSteerAngle * 0.42,
+      this.pSteerAngle * 0.45,
       this.pWheelSpin,
       this.pBraking,
       this.pNitroActive,
       this.pRoll,
       this.pPitch,
-      this.pBackfireFlashTimer > 0 && !this.pNitroActive
+      this.pBackfireFlashTimer > 0 && !this.pNitroActive,
+      this.pDrsOpen
     );
   }
 
@@ -3546,7 +4079,7 @@ export class RacingEngine {
   }
 
   private syncCarRig(
-    rig: RaceCarRig,
+    rig: JdmCarRig,
     x: number,
     y: number,
     z: number,
@@ -3557,7 +4090,8 @@ export class RacingEngine {
     nitroActive: boolean,
     roll: number,
     pitch: number,
-    backfireActive = false
+    backfireActive = false,
+    drsOpen = false
   ) {
     rig.root.position.set(x, y - 0.06, z);
     rig.root.rotation.y = heading;
@@ -3571,15 +4105,35 @@ export class RacingEngine {
       wheel.rotation.x = wheelSpinRad;
     }
 
-    rig.brakeLightMat.emissiveIntensity = braking ? 4.8 : 0.75;
+    // Articulated F1 DRS Rear Wing Flap (Mode 2 F1 only)
+    if (rig.drsFlap) {
+      rig.drsFlap.rotation.x = THREE.MathUtils.lerp(rig.drsFlap.rotation.x, drsOpen ? 0.06 : 0.48, 0.22);
+    }
+
+    // Blinking Red FIA Rain / ERS Battery Harvesting Rear Light (Mode 2 F1 only)
+    if (rig.rainLightMat) {
+      const blinkOn = Math.floor(this.elapsedTime * 8) % 2 === 0;
+      rig.rainLightMat.emissiveIntensity = blinkOn ? (braking ? 6.5 : 4.2) : 0.45;
+    }
+
+    rig.brakeLightMat.emissiveIntensity = braking ? 6.4 : 1.55;
     rig.nitroFlames.visible = nitroActive;
     if (nitroActive) {
       for (const m of rig.nitroOuterMeshes) {
-        m.scale.set(0.92 + Math.random() * 0.16, 0.92 + Math.random() * 0.16, 0.85 + Math.random() * 0.5);
+        m.scale.set(0.9 + Math.random() * 0.22, 0.9 + Math.random() * 0.22, 0.95 + Math.random() * 0.65);
       }
       for (const m of rig.nitroInnerMeshes) {
-        m.scale.set(1, 1, 0.78 + Math.random() * 0.4);
+        m.scale.set(1, 1, 0.85 + Math.random() * 0.45);
       }
+      if (rig.nitroLight) {
+        rig.nitroLight.intensity = 22 + Math.random() * 14;
+      }
+      rig.underglowMat.opacity = 0.46;
+    } else {
+      if (rig.nitroLight) {
+        rig.nitroLight.intensity = 0;
+      }
+      rig.underglowMat.opacity = 0.2;
     }
 
     rig.backfireFlames.visible = backfireActive;
@@ -3595,23 +4149,23 @@ export class RacingEngine {
     const fx = Math.sin(this.pHeading);
     const fz = Math.cos(this.pHeading);
 
-    const speedRatio = Math.min(1.15, this.pSpeed / 82);
-    // Tighter NFS-style chase camera tucked closer behind the Ferrari SF90 XX for visceral speed feel
-    const camDist = 6.75 + speedRatio * 1.1 - (this.pNitroActive ? 0.35 : 0);
-    const camHeight = 2.52 + speedRatio * 0.26 + this.py * 0.88;
+    const speedRatio = Math.min(1.25, this.pSpeed / 82);
+    // Low, aggressive Underground Drift chase cam with dynamic pull-back and NOS warp
+    const camDist = 6.55 + speedRatio * 1.15 - (this.pNitroActive ? 0.52 : 0);
+    const camHeight = 2.38 + speedRatio * 0.24 + this.py * 0.88;
 
     this._camDesired.set(this.px - fx * camDist, camHeight, this.pz - fz * camDist);
 
-    // Subtle high-speed & Nitro chassis micro-vibration
+    // High-speed & NOS turbo chassis vibration
     const highSpeedVib =
       this.pNitroActive
-        ? 0.055
+        ? 0.072
         : speedRatio > 0.78
           ? (speedRatio - 0.78) * 0.095
           : 0;
     if (highSpeedVib > 0.002) {
-      this._camDesired.x += Math.sin(this.elapsedTime * 54) * highSpeedVib;
-      this._camDesired.y += Math.cos(this.elapsedTime * 68) * highSpeedVib * 0.75;
+      this._camDesired.x += Math.sin(this.elapsedTime * 56) * highSpeedVib;
+      this._camDesired.y += Math.cos(this.elapsedTime * 72) * highSpeedVib * 0.75;
     }
 
     if (this.shakeIntensity > 0.004) {
@@ -3624,20 +4178,31 @@ export class RacingEngine {
     this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this._camDesired.y, 9.5, dt);
     this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, this._camDesired.z, 9.5, dt);
 
-    // Dramatic NFS speed & Nitro FOV widening (64° idle -> 74° top speed -> 82° Nitro!)
-    const targetFov = this.pNitroActive ? 82 : 64 + Math.min(1, speedRatio) * 10;
+    // Dramatic Underground NOS FOV widening (62° idle -> 73° top cruise -> 88° Extreme NOS Turbo Warp!)
+    const targetFov = this.pNitroActive ? 88 : 62 + Math.min(1, speedRatio) * 11;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6.5, dt);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7.2, dt);
       this.camera.updateProjectionMatrix();
     }
 
-    this._camLookTarget.set(this.px + fx * 12.5, 1.25 + this.py * 0.75, this.pz + fz * 12.5);
+    // Drive real-time GPU Radial Motion Blur intensity (ramps strongly during NOS & extreme speeds)
+    const targetBlur = this.pNitroActive
+      ? 0.85
+      : speedRatio > 0.72
+        ? (speedRatio - 0.72) * 0.55
+        : 0;
+    this.pMotionBlur = THREE.MathUtils.damp(this.pMotionBlur, targetBlur, 6.5, dt);
+    if (this.motionBlurPass) {
+      this.motionBlurPass.uniforms['uStrength'].value = this.pMotionBlur;
+    }
+
+    this._camLookTarget.set(this.px + fx * 12.5, 1.2 + this.py * 0.75, this.pz + fz * 12.5);
     this._camCurrentLook.x = THREE.MathUtils.damp(this._camCurrentLook.x, this._camLookTarget.x, 13, dt);
     this._camCurrentLook.y = THREE.MathUtils.damp(this._camCurrentLook.y, this._camLookTarget.y, 13, dt);
     this._camCurrentLook.z = THREE.MathUtils.damp(this._camCurrentLook.z, this._camLookTarget.z, 13, dt);
     this.camera.lookAt(this._camCurrentLook);
 
-    // Keep directional shadow frustum centered near player car
+    // Keep moonlit directional shadow frustum centered near player JDM car
     if (!this.isSoftwareGl) {
       this.sunLight.position.set(this.px + 75, 110, this.pz + 60);
       this.sunLight.target.position.set(this.px, this.py, this.pz);
@@ -3690,6 +4255,15 @@ export class RacingEngine {
 
     this.stepPlayerPhysics(dt);
     this.stepOpponent(dt);
+    this.tireSmoke.update(dt);
+    this.underbodySparks.update(dt);
+    if (this.starterReferee) {
+      updateStarterReferee(this.starterReferee, this.countdownStage, this.elapsedTime, dt);
+    }
+    if (this.crowdFlashes) {
+      const excited = !this.raceStarted || this.pNitroActive || this.pLateralSlip > 0.35;
+      updateCrowdAndFlashes(this.crowdFlashes, this.elapsedTime, dt, this.px, this.pz, excited);
+    }
     this.updateCamera(dt);
 
     const speedKmh = Math.round(this.pSpeed * 3.6);
@@ -3702,7 +4276,11 @@ export class RacingEngine {
       this.raceStarted && !this.pFinished
     );
 
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer && !this.isSoftwareGl) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
 
     // Broadcast telemetry ~25 Hz (every 40ms) during active race
     if (now - this.lastTelemetryMs >= 40) {
@@ -3733,13 +4311,16 @@ export class RacingEngine {
         ? Math.sin(this.pHeading) * this.pActiveShortcut.dx + Math.cos(this.pHeading) * this.pActiveShortcut.dz
         : Math.sin(this.pHeading) * sample.tx + Math.cos(this.pHeading) * sample.tz;
       const wrongWay = this.pSpeed > 6 && dotTrack < -0.35;
-      const gear =
-        speedKmh < 5 ? 1 : speedKmh < 65 ? 1 : speedKmh < 115 ? 2 : speedKmh < 165 ? 3 : speedKmh < 220 ? 4 : speedKmh < 275 ? 5 : 6;
-
+      const gear = this.pPrevGear;
+      const nowPerf = performance.now();
       const elapsedMs = this.pFinished
         ? this.pFinishTimeMs
         : this.raceStarted
-          ? Math.max(0, Math.round(performance.now() - this.raceStartLocalMs))
+          ? Math.max(0, Math.round(nowPerf - this.raceStartLocalMs)) + this.pPenaltyMs
+          : 0;
+      const currentLapMs =
+        this.raceStarted && !this.pFinished && this.pLapStartMs > 0
+          ? Math.max(0, Math.round(nowPerf - this.pLapStartMs))
           : 0;
       const totalDistanceMeters = Math.max(1, Math.round(this.totalLaps * this.circuit.totalLength));
       const distanceMeters = Math.min(
@@ -3762,13 +4343,28 @@ export class RacingEngine {
         opponentX: this.oppX,
         opponentZ: this.oppZ,
         wrongWay,
-        drifting: !this.pAirborne && Math.abs(this.pSteerAngle) > 0.45 && speedKmh > 125,
+        drifting: !this.pAirborne && (this.pLateralSlip > 0.24 || this.pDriftAngleDeg > 11) && speedKmh > 55,
         inShortcut: this.pActiveShortcut !== null,
         shortcutLabel: this.pActiveShortcut ? this.pActiveShortcut.label : null,
         airborne: this.pAirborne,
         distanceMeters,
         totalDistanceMeters,
         elapsedMs,
+        steerAngle: Number(THREE.MathUtils.clamp(this.pSteerAngle, -1, 1).toFixed(3)),
+        driftAngleDeg: Math.round(this.pDriftAngleDeg),
+        driftScore: Math.round(this.pDriftScore),
+        motionBlur: Number(this.pMotionBlur.toFixed(3)),
+        rpmRatio: Number(this.pRpmRatio.toFixed(3)),
+        currentLapMs,
+        bestLapMs: this.pBestLapMs,
+        penaltyMs: this.pPenaltyMs,
+        inDrsZone: this.pInDrsZone,
+        drsOpen: this.pDrsOpen,
+        inPitLane: this.pInPitLane,
+        trackLimitsCount: this.pTrackLimitsCount,
+        jumpStartPenalty: this.pJumpStartTriggered,
+        stewardAlert: this.pStewardAlert,
+        f1LightsLit: this.f1LightsLit,
       });
     }
 
@@ -3781,6 +4377,9 @@ export class RacingEngine {
     if (this.fallbackTimerId !== null) clearTimeout(this.fallbackTimerId);
     this.resizeObserver.disconnect();
     this.audio.dispose();
+    this.tireSmoke.dispose();
+    this.underbodySparks.dispose();
+    this.composer?.dispose();
 
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
@@ -3791,6 +4390,9 @@ export class RacingEngine {
           if (!m) continue;
           const std = m as THREE.MeshStandardMaterial;
           std.map?.dispose();
+          std.emissiveMap?.dispose();
+          std.roughnessMap?.dispose();
+          std.bumpMap?.dispose();
           m.dispose();
         }
       }

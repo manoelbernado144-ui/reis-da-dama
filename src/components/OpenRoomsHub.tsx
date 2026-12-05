@@ -5,17 +5,23 @@ import { formatGameNameByLang, useI18n } from '../lib/i18n';
 import {
   STAKE_OPTIONS_CENTS,
   type OnlineGameType,
+  type PlayMode,
   type RoomSummary,
   type User,
 } from '../types';
 import { OnlinePlayersBar } from './OnlinePlayersBar';
 import { PlayerAvatar, PlayerBadge } from './PlayerBadge';
 
+const UNDERGROUND_DRIFT_COVER =
+  '/assets/aistudio/ferrari_sf90-stradale_2024_10_29062023_75046_1280_960_3030fe3c.jpg';
+const F1_GP_COVER = '/src/assets/images/mode_f1_gp_1796468219175.jpg';
+
 interface OpenRoomsHubProps {
   user: User | null;
   token: string | null;
   onCreateRoom: (gameType: OnlineGameType, stakeCents: number) => void;
   onJoinRoom: (room: RoomSummary) => void;
+  onOpenGameMode?: (mode: Exclude<PlayMode, 'hub'>) => void;
   onRequireLogin: () => void;
   onRequireRules: () => void;
   onOpenWallet: () => void;
@@ -26,6 +32,7 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
   token,
   onCreateRoom,
   onJoinRoom,
+  onOpenGameMode,
   onRequireLogin,
   onRequireRules,
   onOpenWallet,
@@ -118,7 +125,7 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
   const gameOptions: OnlineGameType[] = ['dama', 'velha', 'xadrez', 'corrida', 'downhill', 'domino', 'truco'];
 
   return (
-    <section className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+    <section className="mx-auto max-w-6xl px-4 pt-8 pb-28 sm:px-6">
       {/* Online Players Bar on Jogar screen */}
       <OnlinePlayersBar compact />
 
@@ -368,6 +375,81 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Independent Racing Games Cards (Underground Drift intact + F1 Grand Prix separate below) */}
+      {onOpenGameMode && (
+        <div className="mt-8 space-y-5">
+          {/* Card 1: Underground Drift (exact original cover intact) */}
+          <div className="group overflow-hidden rounded-2xl border border-zinc-800 bg-[#0D0D0F] transition-colors hover:border-[#FACC15]/60">
+            <div className="grid grid-cols-1 md:grid-cols-12">
+              <div className="relative aspect-[16/10] w-full overflow-hidden bg-zinc-950 md:col-span-5 md:aspect-auto md:min-h-[210px]">
+                <img
+                  src={UNDERGROUND_DRIFT_COVER}
+                  alt={t('games.corrida.title')}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#0D0D0F] via-transparent to-transparent md:bg-gradient-to-r md:from-transparent md:to-[#0D0D0F]/80" />
+              </div>
+              <div className="flex flex-col justify-between p-5 md:col-span-7">
+                <div>
+                  <div className="text-xs font-semibold text-[#FACC15]">
+                    {t('games.corrida.badge', { minStake: formatMoney(200) })}
+                  </div>
+                  <h3 className="font-display mt-1 text-2xl font-extrabold text-white uppercase">
+                    {t('games.corrida.title')}
+                  </h3>
+                  <p className="mt-2 text-sm leading-relaxed text-zinc-300">
+                    {t('games.corrida.desc')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenGameMode('corrida')}
+                  className="mt-5 min-h-[44px] w-full rounded-lg bg-[#FACC15] px-5 py-2.5 text-sm font-extrabold text-black uppercase transition-colors hover:bg-[#EAB308] sm:w-auto sm:self-start"
+                >
+                  {t('games.corrida.cta')}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Card 2: Independent Formula 1 Grand Prix right below */}
+          <div className="group overflow-hidden rounded-2xl border border-red-500/40 bg-[#0D0D0F] transition-colors hover:border-red-500">
+            <div className="grid grid-cols-1 md:grid-cols-12">
+              <div className="relative aspect-[16/10] w-full overflow-hidden bg-zinc-950 md:col-span-5 md:aspect-auto md:min-h-[210px]">
+                <img
+                  src={F1_GP_COVER}
+                  alt="Fórmula 1 Grand Prix"
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#0D0D0F] via-transparent to-transparent md:bg-gradient-to-r md:from-transparent md:to-[#0D0D0F]/80" />
+              </div>
+              <div className="flex flex-col justify-between p-5 md:col-span-7">
+                <div>
+                  <div className="text-xs font-extrabold tracking-wider text-red-400 uppercase">
+                    F1 3D OFICIAL • CIRCUITO URBANO NOTURNO
+                  </div>
+                  <h3 className="font-display mt-1 text-2xl font-extrabold text-white uppercase">
+                    FÓRMULA 1 GRAND PRIX
+                  </h3>
+                  <p className="mt-2 text-sm leading-relaxed text-zinc-300">
+                    Ferrari F1 3D, pórtico oficial de 5 luzes vermelhas, punição de queima de largada (+5s), Track Limits, zonas DRS, Pit Lane (80 km/h), faíscas no assoalho, volante F1 com LEDs, pedais realistas e TURBO/ERS.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenGameMode('f1')}
+                  className="mt-5 min-h-[44px] w-full rounded-lg bg-red-600 px-5 py-2.5 text-sm font-extrabold text-white uppercase transition-colors hover:bg-red-500 sm:w-auto sm:self-start"
+                >
+                  Jogar Fórmula 1 Grand Prix
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

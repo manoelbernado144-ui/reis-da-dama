@@ -137,6 +137,7 @@ const MODE_VELHA_IMG = '/src/assets/images/mode_velha_board_1796054739530.jpg';
 const MODE_XADREZ_IMG = '/src/assets/images/mode_xadrez_board_1796054740009.jpg';
 const MODE_CORRIDA_IMG =
   '/assets/aistudio/ferrari_sf90-stradale_2024_10_29062023_75046_1280_960_3030fe3c.jpg';
+const MODE_F1_GP_IMG = '/src/assets/images/mode_f1_gp_1796468219175.jpg';
 const MODE_DOWNHILL_IMG = '/src/assets/images/mode_downhill_3d_1796263755901.jpg';
 const MODE_DOMINO_IMG = '/src/assets/images/mode_domino_table_1796302359935.jpg';
 const MODE_TRUCO_IMG = '/src/assets/images/mode_truco_table_1796307604458.jpg';
@@ -237,6 +238,13 @@ const AppShell: React.FC<AppShellProps> = ({
 
   const [langSettingsOpen, setLangSettingsOpen] = useState(false);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [isRacingFullscreen, setIsRacingFullscreen] = useState(false);
+
+  useEffect(() => {
+    if (activeTab !== 'jogar' || (playMode !== 'corrida' && playMode !== 'f1')) {
+      setIsRacingFullscreen(false);
+    }
+  }, [activeTab, playMode]);
 
   const markImageFailed = (key: string) => {
     setFailedImages((prev) => ({ ...prev, [key]: true }));
@@ -355,6 +363,15 @@ const AppShell: React.FC<AppShellProps> = ({
       cta: t('games.corrida.cta'),
     },
     {
+      key: 'f1',
+      imgKey: 'm11',
+      imgSrc: MODE_F1_GP_IMG,
+      badge: 'F1 3D OFICIAL • CIRCUITO URBANO NOTURNO',
+      title: 'FÓRMULA 1 GRAND PRIX',
+      desc: 'Ferrari F1 3D, pórtico de 5 luzes vermelhas, punição de queima de largada, Track Limits, DRS, Pit Lane, volante F1 com LEDs e TURBO/ERS.',
+      cta: 'Jogar Fórmula 1 Grand Prix',
+    },
+    {
       key: 'downhill',
       imgKey: 'm8',
       imgSrc: MODE_DOWNHILL_IMG,
@@ -384,7 +401,7 @@ const AppShell: React.FC<AppShellProps> = ({
   ];
 
   return (
-    <div className="min-h-screen bg-[#050505] pb-20 text-white">
+    <div className="min-h-screen bg-[#050505] pb-28 text-white">
       {/* Top Bar */}
       <header className="sticky top-0 z-50 h-14 border-b border-zinc-800/90 bg-[#050505]/95">
         <div className="mx-auto flex h-full w-full max-w-7xl items-center justify-between gap-2 px-3 sm:px-6">
@@ -838,6 +855,7 @@ const AppShell: React.FC<AppShellProps> = ({
                   setPendingRoomAction({ gameType: room.gameType, joinCode: room.code });
                   setPlayMode(room.gameType);
                 }}
+                onOpenGameMode={openGameMode}
                 onRequireLogin={requireLogin}
                 onRequireRules={() => openRules(true)}
                 onOpenWallet={() => openWallet('deposit')}
@@ -960,6 +978,9 @@ const AppShell: React.FC<AppShellProps> = ({
 
             {playMode === 'corrida' && (
               <CorridaGame
+                key="corrida-drift"
+                mode="drift"
+                onArenaActiveChange={setIsRacingFullscreen}
                 token={token}
                 user={user}
                 autoJoinCode={
@@ -973,6 +994,37 @@ const AppShell: React.FC<AppShellProps> = ({
                     : null
                 }
                 onAutoActionConsumed={() => setPendingRoomAction(null)}
+                onBack={() => {
+                  setPendingRoomAction(null);
+                  setPlayMode('hub');
+                }}
+                onRequireLogin={requireLogin}
+                onRequireRules={() => openRules(true)}
+                onBanned={handleAccountBanned}
+                onOpenWallet={() => openWallet('deposit')}
+                onBalanceChanged={(newBalanceCents) =>
+                  setUser((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          balanceCents: newBalanceCents,
+                          saldoFichas: Math.round(newBalanceCents / 100),
+                        }
+                      : prev,
+                  )
+                }
+                onRefreshUser={refreshUser}
+              />
+            )}
+
+            {playMode === 'f1' && (
+              <CorridaGame
+                key="corrida-f1"
+                mode="f1"
+                autoStartSolo
+                onArenaActiveChange={setIsRacingFullscreen}
+                token={token}
+                user={user}
                 onBack={() => {
                   setPendingRoomAction(null);
                   setPlayMode('hub');
@@ -1147,97 +1199,99 @@ const AppShell: React.FC<AppShellProps> = ({
         )}
       </main>
 
-      {/* Bottom Navigation Menu */}
-      <nav
-        aria-label="Menu inferior"
-        className="fixed right-0 bottom-0 left-0 z-40 h-14 border-t border-zinc-800 bg-[#08080A]/95"
-      >
-        <div className="mx-auto grid h-full max-w-2xl grid-cols-6">
-          <button
-            type="button"
-            onClick={() => navigateTab('inicio')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
-              activeTab === 'inicio' ? 'text-[#FACC15]' : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Home className="h-5 w-5" />
-            <span>{t('nav.home')}</span>
-          </button>
+      {/* Bottom Navigation Menu (hidden during active 3D races) */}
+      {!isRacingFullscreen && (
+        <nav
+          aria-label="Menu inferior"
+          className="fixed right-0 bottom-0 left-0 z-40 h-14 border-t border-zinc-800 bg-[#08080A]/95"
+        >
+          <div className="mx-auto grid h-full max-w-2xl grid-cols-6">
+            <button
+              type="button"
+              onClick={() => navigateTab('inicio')}
+              className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+                activeTab === 'inicio' ? 'text-[#FACC15]' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Home className="h-5 w-5" />
+              <span>{t('nav.home')}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => navigateTab('jogar')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
-              activeTab === 'jogar' ? 'text-[#FACC15]' : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Play className="h-5 w-5" />
-            <span>{t('nav.play')}</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => navigateTab('jogar')}
+              className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+                activeTab === 'jogar' ? 'text-[#FACC15]' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Play className="h-5 w-5" />
+              <span>{t('nav.play')}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => navigateTab('convites')}
-            className={`relative flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
-              !isAdminRoute && activeTab === 'convites'
-                ? 'text-[#FACC15]'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            <div className="relative">
-              <Gift className="h-5 w-5" />
-              {pendingIncomingInvitesCount > 0 && (
-                <span className="absolute -top-1 -right-2 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-extrabold text-white">
-                  {pendingIncomingInvitesCount}
-                </span>
-              )}
-            </div>
-            <span>{t('nav.invitesShort')}</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => navigateTab('convites')}
+              className={`relative flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+                !isAdminRoute && activeTab === 'convites'
+                  ? 'text-[#FACC15]'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <div className="relative">
+                <Gift className="h-5 w-5" />
+                {pendingIncomingInvitesCount > 0 && (
+                  <span className="absolute -top-1 -right-2 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-extrabold text-white">
+                    {pendingIncomingInvitesCount}
+                  </span>
+                )}
+              </div>
+              <span>{t('nav.invitesShort')}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => navigateTab('ranking')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
-              !isAdminRoute && activeTab === 'ranking'
-                ? 'text-[#FACC15]'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Trophy className="h-5 w-5" />
-            <span>{t('nav.ranking')}</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => navigateTab('ranking')}
+              className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+                !isAdminRoute && activeTab === 'ranking'
+                  ? 'text-[#FACC15]'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Trophy className="h-5 w-5" />
+              <span>{t('nav.ranking')}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => navigateTab('chat')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
-              !isAdminRoute && activeTab === 'chat'
-                ? 'text-[#FACC15]'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            <MessageSquare className="h-5 w-5" />
-            <span>{t('nav.chat')}</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => navigateTab('chat')}
+              className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+                !isAdminRoute && activeTab === 'chat'
+                  ? 'text-[#FACC15]'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <MessageSquare className="h-5 w-5" />
+              <span>{t('nav.chat')}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => navigateTab('perfil')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
-              !isAdminRoute && activeTab === 'perfil'
-                ? 'text-[#FACC15]'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            <UserIcon className="h-5 w-5" />
-            <span>Perfil</span>
-          </button>
-        </div>
-      </nav>
+            <button
+              type="button"
+              onClick={() => navigateTab('perfil')}
+              className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+                !isAdminRoute && activeTab === 'perfil'
+                  ? 'text-[#FACC15]'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <UserIcon className="h-5 w-5" />
+              <span>Perfil</span>
+            </button>
+          </div>
+        </nav>
+      )}
 
-      {/* Global Floating WhatsApp Support Button on all screens */}
-      <FloatingWhatsAppButton />
+      {/* Global Floating WhatsApp Support Button (hidden during active 3D races) */}
+      {!isRacingFullscreen && <FloatingWhatsAppButton />}
 
       {/* 16-Language & Auto-Translate Settings Modal */}
       <LanguageSettingsModal

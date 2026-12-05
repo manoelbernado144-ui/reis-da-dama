@@ -2,7 +2,16 @@ export type TabId = 'inicio' | 'jogar' | 'convites' | 'ranking' | 'perfil' | 'ch
 
 export type BadgeTier = 'ouro' | 'prata' | 'bronze';
 
-export type PlayMode = 'hub' | 'dama' | 'velha' | 'xadrez' | 'corrida' | 'downhill' | 'domino' | 'truco';
+export type PlayMode =
+  | 'hub'
+  | 'dama'
+  | 'velha'
+  | 'xadrez'
+  | 'corrida'
+  | 'f1'
+  | 'downhill'
+  | 'domino'
+  | 'truco';
 
 export type OnlineGameType = 'dama' | 'velha' | 'xadrez' | 'corrida' | 'downhill' | 'domino' | 'truco';
 

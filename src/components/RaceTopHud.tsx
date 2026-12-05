@@ -39,6 +39,16 @@ export interface RaceTopHudProps {
   onToggleMute: () => void;
   /** Optional SVG minimap element rendered cleanly in top-right corner */
   minimapNode?: React.ReactNode;
+  /** Optional Formula 1 Broadcast telemetry fields */
+  f1Mode?: boolean;
+  currentLapMs?: number;
+  bestLapMs?: number | null;
+  ersPct?: number;
+  inDrsZone?: boolean;
+  drsOpen?: boolean;
+  inPitLane?: boolean;
+  penaltyMs?: number;
+  trackLimitsCount?: number;
 }
 
 function formatHudTime(ms: number): string {
@@ -79,6 +89,15 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
   muted,
   onToggleMute,
   minimapNode,
+  f1Mode = false,
+  currentLapMs = 0,
+  bestLapMs = null,
+  ersPct = 100,
+  inDrsZone = false,
+  drsOpen = false,
+  inPitLane = false,
+  penaltyMs = 0,
+  trackLimitsCount = 0,
 }) => {
   const speedRatio = Math.min(100, Math.max(0, (speedKmh / Math.max(1, maxSpeedKmh)) * 100));
   const dist = formatDistance(distanceMeters);
@@ -97,13 +116,13 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
             <button
               type="button"
               onClick={onExit}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/12 bg-slate-950/85 px-2.5 text-xs font-bold text-slate-100 shadow-md backdrop-blur-md transition-colors hover:bg-slate-800/90 active:scale-95 sm:h-10 sm:px-3"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/15 bg-[#090B12]/92 px-2.5 text-xs font-bold text-slate-100 shadow-md transition-colors hover:bg-slate-800 active:scale-95 sm:h-10 sm:px-3"
             >
               <ArrowLeft className="h-4 w-4 shrink-0" />
               <span className="text-[11px] sm:text-xs">{exitLabel}</span>
             </button>
 
-            <div className="flex h-9 items-center gap-2 rounded-lg border border-white/10 bg-slate-950/80 px-2.5 backdrop-blur-md sm:h-10 md:hidden">
+            <div className="flex h-9 items-center gap-2 rounded-lg border border-white/12 bg-[#090B12]/90 px-2.5 sm:h-10 md:hidden">
               <span className="font-mono text-xs font-black text-amber-400 tabular-nums">
                 {position}º/2
               </span>
@@ -119,10 +138,10 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
             type="button"
             onClick={onToggleMute}
             aria-label={muted ? 'Ativar áudio' : 'Silenciar áudio'}
-            className={`pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-bold shadow-md backdrop-blur-md transition-colors active:scale-95 md:hidden ${
+            className={`pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-bold shadow-md transition-colors active:scale-95 md:hidden ${
               muted
-                ? 'border-rose-500/40 bg-slate-950/85 text-rose-300 hover:bg-slate-800'
-                : 'border-emerald-500/40 bg-slate-950/85 text-emerald-300 hover:bg-slate-800'
+                ? 'border-rose-500/40 bg-[#090B12]/92 text-rose-300 hover:bg-slate-800'
+                : 'border-emerald-500/40 bg-[#090B12]/92 text-emerald-300 hover:bg-slate-800'
             }`}
           >
             {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
@@ -132,7 +151,7 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
 
         {/* CENTERPIECE: Professional 4-Column Telemetry Panel */}
         <div className="mx-auto w-full max-w-3xl flex-1">
-          <div className="relative overflow-hidden rounded-xl border border-white/12 bg-[#090B12]/84 shadow-[0_10px_32px_rgba(0,0,0,0.5)] backdrop-blur-md">
+          <div className="relative overflow-hidden rounded-xl border border-white/15 bg-[#090B12]/92 shadow-[0_10px_32px_rgba(0,0,0,0.65)]">
             <div className="grid grid-cols-4 divide-x divide-white/10">
               {/* 1. VELOCÍMETRO (KM/H) */}
               <div className="relative flex flex-col justify-between px-2 py-1.5 sm:px-3.5 sm:py-2">
@@ -238,8 +257,68 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
             </div>
           </div>
 
+          {/* Official Formula 1 Broadcast Strip (Current Lap, Best Lap, ERS Battery, DRS, Track Limits & Penalty) */}
+          {f1Mode && (
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/30 bg-[#090B12]/92 px-2.5 py-1 text-[10px]">
+              <div className="flex items-center gap-2.5 font-mono tabular-nums">
+                <span className="font-black text-red-400 uppercase">{stageLabel}</span>
+                <span className="text-slate-300">
+                  ATUAL <strong className="text-white">{formatHudTime(currentLapMs)}</strong>
+                </span>
+                <span className="hidden text-slate-400 sm:inline">
+                  MELHOR{' '}
+                  <strong className="text-purple-300">
+                    {bestLapMs !== null ? formatHudTime(bestLapMs) : '--:--.--'}
+                  </strong>
+                </span>
+                {penaltyMs > 0 && (
+                  <span className="rounded bg-red-600/90 px-1.5 py-0.5 font-black text-white">
+                    +{(penaltyMs / 1000).toFixed(1)}s PEN
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 font-mono">
+                {inPitLane && (
+                  <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[9px] font-black text-slate-950 uppercase">
+                    PIT 80 KM/H
+                  </span>
+                )}
+                {inDrsZone && (
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9px] font-black uppercase ${
+                      drsOpen ? 'bg-emerald-400 text-slate-950' : 'border border-emerald-400/70 text-emerald-300'
+                    }`}
+                  >
+                    DRS {drsOpen ? 'ABERTO' : 'ZONA'}
+                  </span>
+                )}
+                {trackLimitsCount > 0 && (
+                  <span className="hidden text-[9px] font-bold text-amber-300 sm:inline">
+                    TL {trackLimitsCount}
+                  </span>
+                )}
+                {/* ERS Battery Bar */}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-black text-amber-300">ERS</span>
+                  <div className="h-2 w-16 overflow-hidden rounded-sm bg-slate-800 sm:w-20">
+                    <div
+                      className={`h-full transition-all duration-75 ${
+                        nitroActive ? 'bg-cyan-400' : inDrsZone ? 'bg-emerald-400' : 'bg-amber-400'
+                      }`}
+                      style={{ width: `${Math.max(0, Math.min(100, ersPct))}%` }}
+                    />
+                  </div>
+                  <span className="w-7 text-right text-[9px] font-bold text-slate-200 tabular-nums">
+                    {Math.round(ersPct)}%
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Ultra-Slim Head-to-Head Track Progress Bar */}
-          <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-white/8 bg-[#090B12]/74 px-2.5 py-1 backdrop-blur-sm">
+          <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-white/10 bg-[#090B12]/88 px-2.5 py-1">
             <span className="max-w-[96px] truncate text-[10px] font-bold text-rose-300 sm:max-w-[140px]">
               {myName}
             </span>
@@ -265,10 +344,10 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
             type="button"
             onClick={onToggleMute}
             aria-label={muted ? 'Ativar áudio' : 'Silenciar áudio'}
-            className={`pointer-events-auto inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-bold shadow-md backdrop-blur-md transition-colors active:scale-95 ${
+            className={`pointer-events-auto inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-bold shadow-md transition-colors active:scale-95 ${
               muted
-                ? 'border-rose-500/40 bg-slate-950/85 text-rose-300 hover:bg-slate-800'
-                : 'border-emerald-500/40 bg-slate-950/85 text-emerald-300 hover:bg-slate-800'
+                ? 'border-rose-500/40 bg-[#090B12]/92 text-rose-300 hover:bg-slate-800'
+                : 'border-emerald-500/40 bg-[#090B12]/92 text-emerald-300 hover:bg-slate-800'
             }`}
           >
             {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
@@ -276,7 +355,7 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
           </button>
 
           {minimapNode && (
-            <div className="relative h-24 w-24 rounded-xl border border-white/12 bg-[#090B12]/82 p-1.5 shadow-lg backdrop-blur-md">
+            <div className="relative h-24 w-24 rounded-xl border border-white/15 bg-[#090B12]/92 p-1.5 shadow-lg">
               {minimapNode}
             </div>
           )}
@@ -286,7 +365,7 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
       {/* Compact Mobile Minimap tucked safely below top bar on the right edge */}
       {minimapNode && (
         <div className="mt-1.5 flex justify-end md:hidden">
-          <div className="relative h-16 w-16 rounded-xl border border-white/12 bg-[#090B12]/80 p-1 shadow-lg backdrop-blur-sm">
+          <div className="relative h-16 w-16 rounded-xl border border-white/15 bg-[#090B12]/90 p-1 shadow-lg">
             {minimapNode}
           </div>
         </div>

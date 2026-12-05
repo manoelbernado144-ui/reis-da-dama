@@ -18,6 +18,7 @@ import {
   TOTAL_LAPS,
   getCircuitMinimapData,
   type RaceControlsInput,
+  type RaceGameMode,
   type RaceHudSnapshot,
 } from '../lib/racingEngine';
 import { supabase } from '../lib/supabase';
@@ -28,11 +29,17 @@ import type {
   User,
   UserBanInfo,
 } from '../types';
-import { MobileRaceControlsBar } from './MobileRaceControlsBar';
 import { RaceTopHud } from './RaceTopHud';
 import { StakeSelector } from './StakeSelector';
+import { UndergroundDriftControls } from './UndergroundDriftControls';
 
 interface CorridaGameProps {
+  /** Locked standalone game mode: 'drift' (Underground Drift) or 'f1' (Formula 1 Grand Prix) */
+  mode?: RaceGameMode;
+  /** Launch straight into the 3D race immediately (used for standalone F1 Grand Prix) */
+  autoStartSolo?: boolean;
+  /** Notifies AppShell when 3D fullscreen race is active so bottom nav can be hidden */
+  onArenaActiveChange?: (active: boolean) => void;
   token: string | null;
   user: User | null;
   autoJoinCode?: string | null;
@@ -69,6 +76,21 @@ const INITIAL_HUD: RaceHudSnapshot = {
   distanceMeters: 0,
   totalDistanceMeters: 3000,
   elapsedMs: 0,
+  steerAngle: 0,
+  driftAngleDeg: 0,
+  driftScore: 0,
+  motionBlur: 0,
+  rpmRatio: 0.25,
+  currentLapMs: 0,
+  bestLapMs: null,
+  penaltyMs: 0,
+  inDrsZone: false,
+  drsOpen: false,
+  inPitLane: false,
+  trackLimitsCount: 0,
+  jumpStartPenalty: false,
+  stewardAlert: null,
+  f1LightsLit: 0,
 };
 
 function formatRaceTime(ms: number): string {
@@ -80,6 +102,9 @@ function formatRaceTime(ms: number): string {
 }
 
 export const CorridaGame: React.FC<CorridaGameProps> = ({
+  mode = 'drift',
+  autoStartSolo = false,
+  onArenaActiveChange,
   token,
   user,
   autoJoinCode,
@@ -96,6 +121,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   const { formatMoney } = useCurrency();
   const { t } = useI18n();
   const minimap = useMemo(() => getCircuitMinimapData(), []);
+  const gameMode: RaceGameMode = mode;
 
   const [wsConnected, setWsConnected] = useState(false);
   const [openRooms, setOpenRooms] = useState<RoomSummary[]>([]);
@@ -107,14 +133,17 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  // Solo 3D test-drive mode
-  const [soloActive, setSoloActive] = useState(false);
+  // Solo 3D race mode (starts immediately when autoStartSolo is true)
+  const [soloActive, setSoloActive] = useState<boolean>(() => Boolean(autoStartSolo));
   const [soloFinishMs, setSoloFinishMs] = useState<number | null>(null);
   const [soloRunId, setSoloRunId] = useState(0);
 
   // Race HUD & UI controls
   const [hud, setHud] = useState<RaceHudSnapshot>(INITIAL_HUD);
-  const [countdownLabel, setCountdownLabel] = useState<string | null>(null);
+  const [f1StartLights, setF1StartLights] = useState<number>(0);
+  const [f1LightsOverlay, setF1LightsOverlay] = useState<'hidden' | 'red' | 'go'>('hidden');
+  const [driftCountdown, setDriftCountdown] = useState<'hidden' | '3' | '2' | '1' | 'go'>('hidden');
+  const [customModelUrl, setCustomModelUrl] = useState<string>('');
   const [muted, setMuted] = useState(false);
   const [touchState, setTouchState] = useState<RaceControlsInput>({
     accelerate: false,
@@ -282,7 +311,20 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   }, [activeRoomCode]);
 
   const inArena = Boolean(room || soloActive);
-  const arenaSessionKey = room ? `pvp-${room.code}-${mySlot}` : soloActive ? `solo-${soloRunId}` : '';
+  const activeCustomModelUrl = customModelUrl.trim() || null;
+  const arenaSessionKey = room
+    ? `pvp-${room.code}-${mySlot}-${gameMode}`
+    : soloActive
+      ? `solo-${gameMode}-${soloRunId}`
+      : '';
+
+  // Notify parent layout to hide fixed bottom bar whenever active 3D race is running
+  useEffect(() => {
+    onArenaActiveChange?.(inArena);
+    return () => {
+      onArenaActiveChange?.(false);
+    };
+  }, [inArena, onArenaActiveChange]);
 
   // Mount Three.js RacingEngine whenever entering the 3D arena
   useEffect(() => {
@@ -296,6 +338,8 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
       playerSlot: room ? mySlot : 1,
       totalLaps: room?.corrida?.totalLaps ?? TOTAL_LAPS,
       soloAiOpponent: !room && soloActive,
+      gameMode,
+      customModelUrl: activeCustomModelUrl,
       callbacks: {
         onHudUpdate: (snapshot) => {
           setHud(snapshot);
@@ -373,77 +417,126 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
     };
   }, [inArena]);
 
-  // Synchronized 3, 2, 1, JÁ! Countdown (both PvP server-synced and Solo)
+  // Mode-exclusive Start Procedure:
+  // - Mode 1 (Underground Drift): Referee 3, 2, 1, JÁ! street start
+  // - Mode 2 (Formula 1 Grand Prix): Official 5-Red-Lights gantry (1/sec -> random hold -> ALL LIGHTS OUT!)
   const pvpRaceStartAt = room?.status === 'playing' ? room.corrida?.raceStartAt ?? null : null;
   useEffect(() => {
     if (!inArena) {
-      setCountdownLabel(null);
+      setF1LightsOverlay('hidden');
+      setF1StartLights(0);
+      setDriftCountdown('hidden');
       return;
     }
 
     // Waiting for opponent in PvP room
     if (room && room.status === 'waiting') {
-      setCountdownLabel(null);
-      engineRef.current?.setCountdownStage('waiting');
+      setF1LightsOverlay('hidden');
+      setF1StartLights(0);
+      setDriftCountdown('hidden');
+      engineRef.current?.setF1LightsSequence(0, false);
       return;
     }
 
     // Match already finished
     if (room && room.status === 'finished') {
-      setCountdownLabel(null);
+      setF1LightsOverlay('hidden');
+      setDriftCountdown('hidden');
       engineRef.current?.stopRace();
       return;
     }
 
+    if (gameMode === 'drift') {
+      // MODO 1: UNDERGROUND DRIFT — Animated Referee 3, 2, 1, JÁ!
+      setF1LightsOverlay('hidden');
+      setF1StartLights(0);
+      const targetStartMs =
+        pvpRaceStartAt !== null ? pvpRaceStartAt - clockOffsetMsRef.current : Date.now() + 3200;
+
+      let lastStage: 'waiting' | '3' | '2' | '1' | 'go' = 'waiting';
+      let launched = false;
+      let goHideTimer: number | null = null;
+
+      const tickDriftStart = () => {
+        const remaining = targetStartMs - Date.now();
+        if (remaining <= 0) {
+          if (!launched) {
+            launched = true;
+            setDriftCountdown('go');
+            engineRef.current?.setCountdownStage('go');
+            engineRef.current?.startRace();
+            goHideTimer = window.setTimeout(() => {
+              setDriftCountdown('hidden');
+            }, 900);
+          }
+          return;
+        }
+        const stage: '3' | '2' | '1' = remaining > 2000 ? '3' : remaining > 1000 ? '2' : '1';
+        if (stage !== lastStage) {
+          lastStage = stage;
+          setDriftCountdown(stage);
+          engineRef.current?.setCountdownStage(stage);
+        }
+      };
+
+      tickDriftStart();
+      const intervalId = window.setInterval(tickDriftStart, 50);
+      return () => {
+        window.clearInterval(intervalId);
+        if (goHideTimer !== null) window.clearTimeout(goHideTimer);
+      };
+    }
+
+    // MODO 2: FÓRMULA 1 GRAND PRIX — Official 5-Red-Lights Gantry Sequence
+    setDriftCountdown('hidden');
+    const randomHoldMs = 500 + Math.floor(Math.random() * 1150);
+    const soloTotalMs = 5000 + randomHoldMs;
     const targetStartMs =
       pvpRaceStartAt !== null
         ? pvpRaceStartAt - clockOffsetMsRef.current
-        : Date.now() + 3300;
+        : Date.now() + soloTotalMs;
+    const seqStartMs = pvpRaceStartAt !== null ? targetStartMs - 5500 : Date.now();
 
-    let lastStage: 'waiting' | '3' | '2' | '1' | 'go' | null = null;
+    let lastLit = -1;
+    let launched = false;
     let goHideTimer: number | null = null;
 
-    const tickCountdown = () => {
-      const remaining = targetStartMs - Date.now();
-      if (remaining > 2200) {
-        if (lastStage !== '3') {
-          lastStage = '3';
-          setCountdownLabel('3');
-          engineRef.current?.setCountdownStage('3');
-        }
-      } else if (remaining > 1200) {
-        if (lastStage !== '2') {
-          lastStage = '2';
-          setCountdownLabel('2');
-          engineRef.current?.setCountdownStage('2');
-        }
-      } else if (remaining > 150) {
-        if (lastStage !== '1') {
-          lastStage = '1';
-          setCountdownLabel('1');
-          engineRef.current?.setCountdownStage('1');
-        }
-      } else {
-        if (lastStage !== 'go') {
-          lastStage = 'go';
-          setCountdownLabel('JÁ!');
-          engineRef.current?.setCountdownStage('go');
+    const tickLights = () => {
+      const now = Date.now();
+      const remaining = targetStartMs - now;
+
+      if (remaining <= 0) {
+        if (!launched) {
+          launched = true;
+          setF1StartLights(0);
+          setF1LightsOverlay('go');
+          engineRef.current?.setF1LightsSequence(0, true);
           engineRef.current?.startRace();
           goHideTimer = window.setTimeout(() => {
-            setCountdownLabel(null);
-          }, 900);
+            setF1LightsOverlay('hidden');
+          }, 950);
         }
+        return;
+      }
+
+      const elapsedSinceSeq = Math.max(0, now - seqStartMs);
+      const litCount = Math.min(5, Math.max(1, Math.floor(elapsedSinceSeq / 1000) + 1));
+      if (litCount !== lastLit) {
+        lastLit = litCount;
+        setF1StartLights(litCount);
+        setF1LightsOverlay('red');
+        engineRef.current?.setF1LightsSequence(litCount, false);
       }
     };
 
-    tickCountdown();
-    const intervalId = window.setInterval(tickCountdown, 60);
+    tickLights();
+    const intervalId = window.setInterval(tickLights, 50);
 
     return () => {
       window.clearInterval(intervalId);
       if (goHideTimer !== null) window.clearTimeout(goHideTimer);
     };
-  }, [inArena, room?.status, pvpRaceStartAt, soloRunId]);
+  }, [inArena, gameMode, room?.status, pvpRaceStartAt, soloRunId]);
 
   // Keyboard Controls (PC: W, A, S, D / Arrow Keys + Space/Shift for Nitro)
   useEffect(() => {
@@ -501,6 +594,10 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   const setTouchControl = useCallback((key: keyof RaceControlsInput, active: boolean) => {
     engineRef.current?.setControls({ [key]: active });
     setTouchState((prev) => (prev[key] === active ? prev : { ...prev, [key]: active }));
+  }, []);
+
+  const setAnalogSteer = useCallback((value: number | null) => {
+    engineRef.current?.setControls({ steerAnalog: value });
   }, []);
 
   // Room Actions
@@ -571,9 +668,15 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
       }
       setRoom(null);
       onRefreshUser();
+      setSoloActive(false);
+      setSoloFinishMs(null);
+      return;
     }
     setSoloActive(false);
     setSoloFinishMs(null);
+    if (autoStartSolo) {
+      onBack();
+    }
   }
 
   function handleStartSolo() {
@@ -707,15 +810,27 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
       <div
         onTouchStart={() => engineRef.current?.unlockAudio()}
         onPointerDown={() => engineRef.current?.unlockAudio()}
-        className="fixed inset-x-0 top-14 bottom-0 z-[45] overflow-hidden bg-slate-950 select-none"
+        className="fixed inset-0 z-[55] overflow-hidden bg-slate-950 select-none"
       >
         {/* Isolated WebGL Canvas Mount */}
         <div ref={canvasMountRef} className="absolute inset-0" />
 
-        {/* PROFESSIONAL TOP TELEMETRY HUD */}
+        {/* RADIAL NOS MOTION-BLUR / SPEED TUNNEL OVERLAY (complements GPU ShaderPass & software WebGL fallback) */}
+        {(hud.motionBlur > 0.04 || hud.nitroActive) && !isFinished && (
+          <div
+            className="pointer-events-none absolute inset-0 z-[5] transition-opacity duration-100"
+            style={{
+              opacity: Math.min(0.85, Math.max(hud.nitroActive ? 0.52 : 0, hud.motionBlur * 0.92)),
+              background:
+                'radial-gradient(ellipse 68% 60% at 50% 48%, rgba(2,6,23,0) 48%, rgba(14,165,233,0.18) 82%, rgba(56,189,248,0.42) 100%)',
+            }}
+          />
+        )}
+
+        {/* PROFESSIONAL TOP TELEMETRY HUD (MODE-EXCLUSIVE: DRIFT STREET vs F1 BROADCAST) */}
         <RaceTopHud
           speedKmh={hud.speedKmh}
-          maxSpeedKmh={330}
+          maxSpeedKmh={gameMode === 'f1' ? 380 : 340}
           gear={hud.gear}
           nitroActive={hud.nitroActive}
           distanceMeters={hud.distanceMeters}
@@ -730,7 +845,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
           oppName={oppName}
           myPct={myPct}
           oppPct={oppPct}
-          exitLabel={room?.status === 'playing' ? 'Abandonar' : 'Sair'}
+          exitLabel={room?.status === 'playing' ? 'Abandonar' : 'Menu Principal'}
           onExit={handleLeaveArena}
           muted={muted}
           onToggleMute={() => {
@@ -738,37 +853,86 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
             setMuted((m) => !m);
           }}
           minimapNode={minimapNode}
+          f1Mode={gameMode === 'f1'}
+          currentLapMs={hud.currentLapMs}
+          bestLapMs={hud.bestLapMs}
+          ersPct={hud.nitro}
+          inDrsZone={hud.inDrsZone}
+          drsOpen={hud.drsOpen}
+          inPitLane={hud.inPitLane}
+          penaltyMs={hud.penaltyMs}
+          trackLimitsCount={hud.trackLimitsCount}
         />
 
-        {/* WRONG WAY / DRIFT STATUS ALERTS */}
-        {hud.wrongWay && !isFinished && (
-          <div className="pointer-events-none absolute inset-x-0 top-36 z-10 flex justify-center md:top-28">
+        {/* FIA RACE STEWARDS ALERTS (F1 MODE ONLY: JUMP START +5s / TRACK LIMITS) */}
+        {gameMode === 'f1' && hud.stewardAlert && !isFinished && (
+          <div className="pointer-events-none absolute inset-x-0 top-40 z-20 flex justify-center md:top-32">
+            <div className="rounded-lg border-2 border-red-500 bg-red-950/95 px-5 py-2 font-mono text-xs font-black tracking-widest text-white uppercase shadow-[0_0_24px_rgba(239,68,68,0.65)] sm:text-sm">
+              FIA STEWARDS · {hud.stewardAlert}
+            </div>
+          </div>
+        )}
+
+        {/* DRIFT SCORE LIVE BADGE (UNDERGROUND DRIFT MODE) */}
+        {gameMode === 'drift' && hud.driftScore > 0 && !isFinished && (
+          <div className="pointer-events-none absolute top-20 right-4 z-10 hidden sm:block">
+            <div className="rounded-lg border border-cyan-500/50 bg-[#050914]/90 px-3 py-1.5 text-right font-mono shadow-[0_0_18px_rgba(34,211,238,0.2)]">
+              <div className="text-[9px] font-bold tracking-[0.18em] text-cyan-300 uppercase">
+                PONTUAÇÃO DRIFT
+              </div>
+              <div className="text-base font-black text-amber-300 tabular-nums">
+                {hud.driftScore.toLocaleString('pt-BR')} PTS
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* WRONG WAY / DRIFT / DRS / PIT STATUS ALERTS */}
+        {hud.wrongWay && !(gameMode === 'f1' && hud.stewardAlert) && !isFinished && (
+          <div className="pointer-events-none absolute inset-x-0 top-40 z-10 flex justify-center md:top-32">
             <div className="rounded-lg border-2 border-red-500 bg-red-950/95 px-5 py-2 text-sm font-black tracking-widest text-red-100 uppercase">
               SENTIDO CONTRÁRIO! VIRE O CARRO
             </div>
           </div>
         )}
 
-        {hud.airborne && !hud.wrongWay && !isFinished && (
-          <div className="pointer-events-none absolute inset-x-0 top-36 z-10 flex justify-center md:top-28">
+        {gameMode === 'f1' && hud.inPitLane && !hud.stewardAlert && !hud.wrongWay && !isFinished && (
+          <div className="pointer-events-none absolute inset-x-0 top-40 z-10 flex justify-center md:top-32">
+            <div className="rounded-md border border-amber-400 bg-slate-950/92 px-3.5 py-1 font-mono text-xs font-black tracking-widest text-amber-300 uppercase">
+              PIT LANE · LIMITADOR 80 KM/H ATIVO
+            </div>
+          </div>
+        )}
+
+        {hud.airborne && !(gameMode === 'f1' && hud.stewardAlert) && !hud.wrongWay && !isFinished && (
+          <div className="pointer-events-none absolute inset-x-0 top-40 z-10 flex justify-center md:top-32">
             <div className="rounded-md border border-amber-400 bg-slate-950/92 px-3.5 py-1 text-xs font-black tracking-widest text-amber-300 uppercase">
-              SALTO RAMPA! +20% NITRO
+              {gameMode === 'f1' ? 'SALTO RAMPA! +20% ERS' : 'SALTO RAMPA! +20% NOS'}
             </div>
           </div>
         )}
 
-        {hud.inShortcut && !hud.airborne && !hud.wrongWay && !isFinished && (
-          <div className="pointer-events-none absolute inset-x-0 top-36 z-10 flex justify-center md:top-28">
+        {hud.inShortcut && !hud.airborne && !(gameMode === 'f1' && hud.stewardAlert) && !hud.wrongWay && !isFinished && (
+          <div className="pointer-events-none absolute inset-x-0 top-40 z-10 flex justify-center md:top-32">
             <div className="rounded-md border border-cyan-400/80 bg-slate-950/92 px-3.5 py-1 text-xs font-black tracking-widest text-cyan-300 uppercase">
-              {hud.shortcutLabel || 'ATALHO ATIVO'}
+              {hud.shortcutLabel || 'BECO ATALHO ATIVO'}
             </div>
           </div>
         )}
 
-        {hud.drifting && !hud.inShortcut && !hud.airborne && !hud.wrongWay && !isFinished && (
-          <div className="pointer-events-none absolute inset-x-0 top-36 z-10 flex justify-center md:top-28">
-            <div className="rounded-md border border-amber-400/70 bg-slate-950/90 px-3 py-1 text-xs font-black tracking-widest text-amber-300 uppercase">
-              DRIFT!
+        {hud.drifting && !hud.inShortcut && !(gameMode === 'f1' && hud.inPitLane) && !hud.airborne && !(gameMode === 'f1' && hud.stewardAlert) && !hud.wrongWay && !isFinished && (
+          <div className="pointer-events-none absolute inset-x-0 top-40 z-10 flex justify-center md:top-32">
+            <div className="flex items-center gap-2 rounded-md border border-cyan-400/80 bg-[#050811]/92 px-3.5 py-1 text-xs font-black tracking-widest text-cyan-200 uppercase shadow-[0_0_18px_rgba(34,211,238,0.35)]">
+              <span>{gameMode === 'f1' ? `F1 DRIFT ${hud.driftAngleDeg}°` : `DRIFT ${hud.driftAngleDeg}°`}</span>
+              <span className="text-amber-300 tabular-nums">+{hud.driftScore.toLocaleString('pt-BR')} PTS</span>
+            </div>
+          </div>
+        )}
+
+        {hud.nitroActive && !hud.wrongWay && !isFinished && (
+          <div className="pointer-events-none absolute inset-x-0 top-48 z-10 flex justify-center md:top-40">
+            <div className="rounded-md border border-sky-300/90 bg-sky-950/92 px-3 py-0.5 font-mono text-[11px] font-black tracking-[0.22em] text-sky-200 uppercase shadow-[0_0_20px_rgba(56,189,248,0.6)]">
+              {gameMode === 'f1' ? 'TURBO / ERS ULTRAPASSAGEM ATIVO' : 'TURBO NOS ATIVO'}
             </div>
           </div>
         )}
@@ -825,21 +989,64 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
           </div>
         )}
 
-        {/* SYNCHRONIZED 3, 2, 1, JÁ! COUNTDOWN OVERLAY */}
-        {countdownLabel && !isFinished && (
+        {/* MODO 1: UNDERGROUND DRIFT REFEREE 3-2-1-JÁ! START OVERLAY */}
+        {gameMode === 'drift' && driftCountdown !== 'hidden' && !isFinished && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
-            <div
-              className={`rounded-3xl border-2 px-10 py-5 text-center shadow-2xl ${
-                countdownLabel === 'JÁ!'
-                  ? 'border-emerald-400 bg-emerald-950/95 text-emerald-300'
-                  : 'border-amber-400 bg-slate-950/95 text-amber-400'
-              }`}
-            >
-              <div className="font-mono text-7xl font-black tracking-tight sm:text-8xl">
-                {countdownLabel}
+            <div className="rounded-2xl border-2 border-cyan-400/70 bg-[#050814]/92 px-8 py-5 text-center shadow-[0_18px_50px_rgba(0,0,0,0.85)]">
+              <div className="font-mono text-[11px] font-black tracking-[0.26em] text-cyan-300 uppercase">
+                UNDERGROUND DRIFT · LARGADA DE RUA
               </div>
-              <div className="mt-1 text-xs font-bold tracking-[0.2em] text-white uppercase">
-                {countdownLabel === 'JÁ!' ? 'ACELERE FUNDO!' : 'PREPARE OS MOTORES'}
+              <div
+                className={`mt-1 font-mono text-6xl font-black tracking-tight sm:text-7xl ${
+                  driftCountdown === 'go'
+                    ? 'text-emerald-400 drop-shadow-[0_0_24px_rgba(52,211,153,0.8)]'
+                    : 'text-amber-400 drop-shadow-[0_0_24px_rgba(251,191,36,0.75)]'
+                }`}
+              >
+                {driftCountdown === 'go' ? 'JÁ!' : driftCountdown}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* MODO 2: OFFICIAL FORMULA 1 5-RED-LIGHTS START GANTRY OVERLAY */}
+        {gameMode === 'f1' && f1LightsOverlay !== 'hidden' && !isFinished && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+            <div className="rounded-2xl border-2 border-slate-700 bg-[#070910]/95 px-6 py-4 text-center shadow-[0_18px_50px_rgba(0,0,0,0.85)]">
+              <div className="flex items-center justify-center gap-3 sm:gap-4">
+                {[1, 2, 3, 4, 5].map((pod) => {
+                  const lit = f1LightsOverlay === 'red' && pod <= f1StartLights;
+                  return (
+                    <div
+                      key={pod}
+                      className="flex flex-col gap-2 rounded-lg border border-slate-800 bg-slate-950 p-2"
+                    >
+                      <span
+                        className={`h-6 w-6 rounded-full sm:h-8 sm:w-8 ${
+                          lit
+                            ? 'bg-red-500 shadow-[0_0_22px_rgba(239,68,68,1)]'
+                            : 'bg-slate-800/80'
+                        }`}
+                      />
+                      <span
+                        className={`h-6 w-6 rounded-full sm:h-8 sm:w-8 ${
+                          lit
+                            ? 'bg-red-500 shadow-[0_0_22px_rgba(239,68,68,1)]'
+                            : 'bg-slate-800/80'
+                        }`}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+              <div
+                className={`mt-3 font-mono text-xs font-black tracking-[0.22em] uppercase sm:text-sm ${
+                  f1LightsOverlay === 'go' ? 'text-emerald-400' : 'text-red-400'
+                }`}
+              >
+                {f1LightsOverlay === 'go'
+                  ? 'LUZES APAGADAS! LARGADA LIBERADA!'
+                  : 'AGUARDE AS 5 LUZES APAGAREM (NÃO QUEIME A LARGADA!)'}
               </div>
             </div>
           </div>
@@ -908,23 +1115,26 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
                   onClick={handleLeaveArena}
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 py-3 text-sm font-bold text-white hover:bg-slate-700"
                 >
-                  Voltar ao Lobby
+                  Menu Principal
                 </button>
               </div>
             </div>
           </div>
         )}
 
-        {/* BOTTOM HUD: RESPONSIVE ZERO-CLIPPING MOBILE CONTROLS (FREAR RED, BIG GREEN ACELERAR, BLUE/GOLD NITRO) */}
-        <MobileRaceControlsBar
+        {/* BOTTOM HUD: MODE-EXCLUSIVE STEERING WHEEL (LEFT) + TURBO & METALLIC PEDALS (RIGHT) */}
+        <UndergroundDriftControls
+          mode={gameMode}
+          steerAngle={hud.steerAngle}
           speedKmh={hud.speedKmh}
           gear={hud.gear}
+          rpmRatio={hud.rpmRatio}
           nitro={hud.nitro}
           nitroActive={hud.nitroActive}
+          inDrsZone={hud.inDrsZone}
           controlState={touchState}
           onControlChange={setTouchControl}
-          accelerateLabel="ACELERAR"
-          layoutVariant="corrida"
+          onSteerAnalogChange={setAnalogSteer}
           onFirstTouch={() => engineRef.current?.unlockAudio()}
         />
       </div>
@@ -950,23 +1160,42 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
             <span>{t('common.back')}</span>
           </button>
           <div>
-            <h1 className="font-display text-2xl font-black tracking-wide text-white uppercase sm:text-3xl">
-              CORRIDA 3D <span className="text-[#FACC15]">MULTIPLAYER PVP</span>
-            </h1>
-            <p className="text-xs text-zinc-400">
-              Circuito 3D WebGL • 3 Voltas • Nitro • Premiação automática para o vencedor
-            </p>
+            {gameMode === 'drift' ? (
+              <>
+                <h1 className="font-display text-2xl font-black tracking-wide text-white uppercase sm:text-3xl">
+                  UNDERGROUND <span className="text-cyan-400">DRIFT</span>
+                </h1>
+                <p className="text-xs text-zinc-400">
+                  Corrida de Rua Noturna • Carro JDM PBR • Becos Atalhos • Árbitro na Largada &amp; TURBO NOS
+                </p>
+              </>
+            ) : (
+              <>
+                <h1 className="font-display text-2xl font-black tracking-wide text-white uppercase sm:text-3xl">
+                  FÓRMULA 1 <span className="text-red-500">GRAND PRIX</span>
+                </h1>
+                <p className="text-xs text-zinc-400">
+                  Ferrari F1 PBR • Circuito Urbano Noturno • 5 Luzes FIA • DRS, ERS, Pit Lane &amp; Track Limits
+                </p>
+              </>
+            )}
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleStartSolo}
-          className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/15 px-4 py-2 text-xs font-black text-sky-300 transition-colors hover:bg-sky-500/25"
-        >
-          <Play className="h-4 w-4" />
-          <span>Testar Pista 3D (Treino Solo)</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleStartSolo}
+            className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl border px-4 py-2 text-xs font-black uppercase transition-colors ${
+              gameMode === 'drift'
+                ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200 hover:bg-cyan-500/30'
+                : 'border-red-500/50 bg-red-600/20 text-red-200 hover:bg-red-600/30'
+            }`}
+          >
+            <Play className="h-4 w-4" />
+            <span>{gameMode === 'drift' ? 'Correr Agora (Underground Drift)' : 'Correr Agora (Fórmula 1 GP)'}</span>
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -1032,8 +1261,33 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
             <span>Criar Sala Corrida 3D ({formatMoney(stakeCents)})</span>
           </button>
 
-          <div className="mt-4 rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-3 text-[11px] text-zinc-400">
-            <strong className="text-zinc-200">Controles:</strong> PC: W, A, S, D ou Setas + Espaço (Nitro) • Celular: botões touch na tela (Esquerda/Direita + Acelerar/Frear/Nitro).
+          <div className="mt-4 space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-3 text-[11px] text-zinc-400">
+            <div>
+              <strong className="text-zinc-200">
+                {gameMode === 'drift' ? 'Controles Underground Drift:' : 'Controles Fórmula 1:'}
+              </strong>{' '}
+              {gameMode === 'drift'
+                ? 'Volante esportivo interativo à esquerda (arraste ou A/D), Pedais metálicos Freio/Acelerador (S/W) e Botão TURBO NOS acima dos pedais (Espaço/Shift).'
+                : 'Volante F1 interativo com LEDs RPM (arraste ou A/D), Pedais metálicos Freio/Acelerador (S/W) e Botão TURBO/ERS acima dos pedais (Espaço/Shift).'}
+            </div>
+            <div>
+              <label className="mb-1 block text-[10px] font-bold tracking-wider text-zinc-300 uppercase">
+                {gameMode === 'drift'
+                  ? 'URL opcional Carro Drift (.glb Supabase)'
+                  : 'URL opcional Ferrari F1 (.glb Supabase)'}
+              </label>
+              <input
+                type="url"
+                value={customModelUrl}
+                onChange={(e) => setCustomModelUrl(e.target.value)}
+                placeholder={
+                  gameMode === 'drift'
+                    ? 'https://...supabase.co/.../drift_car.glb'
+                    : 'https://...supabase.co/.../ferrari_f1.glb'
+                }
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-600 focus:border-cyan-400 focus:outline-none"
+              />
+            </div>
           </div>
         </div>
 
