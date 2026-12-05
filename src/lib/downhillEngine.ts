@@ -962,7 +962,7 @@ export class DownhillEngine {
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     if (!this.isSoftwareGl) {
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -975,20 +975,20 @@ export class DownhillEngine {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x7cc6fc);
+    this.scene.background = new THREE.Color(0x5ea3e8);
     this.scene.fog = null;
 
-    this.camera = new THREE.PerspectiveCamera(64, width / height, 0.25, 6000);
+    this.camera = new THREE.PerspectiveCamera(64, width / height, 0.25, 3000);
 
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.envRenderTarget = this.pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
     this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.85;
+    this.scene.environmentIntensity = 0.7;
 
-    const hemi = new THREE.HemisphereLight(0xbbe0ff, 0x4f6d3c, 0.95);
+    const hemi = new THREE.HemisphereLight(0x87ceeb, 0x4f6d3c, 0.68);
     this.scene.add(hemi);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff8e7, 2.6);
+    this.sunLight = new THREE.DirectionalLight(0xfff5e0, 2.0);
     this.sunLight.position.set(80, 260, -100);
     if (!this.isSoftwareGl) {
       this.sunLight.castShadow = true;
@@ -1035,10 +1035,10 @@ export class DownhillEngine {
   private buildAlpineWorld(maxAniso: number) {
     const samples = this.trail.samples;
 
-    // 1. Crystal-Clear Blue Sky Dome & Clean Horizon
+    // 1. Crystal-Clear Sunny Blue Sky Dome (radius 2400 inside camera.far = 3000)
     const skyTex = createSunnyAlpineSkyTexture();
     const sky = new THREE.Mesh(
-      new THREE.SphereGeometry(3200, 32, 20),
+      new THREE.SphereGeometry(2400, 32, 20),
       new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, depthWrite: false, fog: false })
     );
     sky.position.set(0, 80, -650);

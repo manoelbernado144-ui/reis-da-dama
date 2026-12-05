@@ -626,39 +626,33 @@
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.36;
+    renderer.toneMappingExposure = 1.0;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     mount.appendChild(renderer.domElement);
 
-    const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.25, 6000);
+    const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.25, 3000);
     let scene = new THREE.Scene();
 
+    // Clean pipeline without UnrealBloomPass (zero blown-out whites)
     const composer = new EffectComposer(renderer);
     const renderPass = new RenderPass(scene, camera);
-    const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.06,
-      0.12,
-      0.98
-    );
     composer.addPass(renderPass);
-    composer.addPass(bloomPass);
     composer.addPass(new OutputPass());
 
-    // Procedural Bright Daylight HDRI Environment Map for crisp PBR reflections
+    // Procedural Balanced Sunny Daylight HDRI Environment Map
     function createNocturnalHdriEnv() {
       const pmrem = new THREE.PMREMGenerator(renderer);
       pmrem.compileEquirectangularShader();
       const envScene = new THREE.Scene();
-      envScene.background = new THREE.Color(0xdbeafe);
+      envScene.background = new THREE.Color(0x5fa4e8);
 
       const stripData = [
-        [0, 14, -22, 30, 6, 0xffffff],
-        [18, 10, 0, 6, 20, 0xf0f9ff],
-        [-18, 10, 0, 6, 20, 0xe0f2fe],
-        [0, 16, 22, 30, 6, 0xfef9c3],
-        [0, 26, 0, 38, 38, 0xffffff],
+        [0, 14, -22, 30, 6, 0x93c5fd],
+        [18, 10, 0, 6, 20, 0xbfdbfe],
+        [-18, 10, 0, 6, 20, 0x7dd3fc],
+        [0, 16, 22, 30, 6, 0xfff3d1],
+        [12, 24, 10, 18, 12, 0xfff7df],
       ];
       for (const [x, y, z, w, h, col] of stripData) {
         const m = new THREE.Mesh(
@@ -669,46 +663,46 @@
         m.lookAt(0, 0, 0);
         envScene.add(m);
       }
-      const rt = pmrem.fromScene(envScene, 0.035);
+      const rt = pmrem.fromScene(envScene, 0.04);
       pmrem.dispose();
       return rt.texture;
     }
     const nightEnvMap = createNocturnalHdriEnv();
 
-    // Procedural Crisp Bright Daylight Racing Asphalt Albedo + RoughnessMap
+    // Procedural Realistic Dark Granular Daylight Asphalt Albedo + RoughnessMap
     function createWetAsphaltTextures() {
       const size = 512;
       const cMap = document.createElement('canvas');
       cMap.width = cMap.height = size;
       const ctx = cMap.getContext('2d');
-      ctx.fillStyle = '#4b5563';
+      ctx.fillStyle = '#252a32';
       ctx.fillRect(0, 0, size, size);
 
       for (let i = 0; i < 18000; i++) {
-        const v = 72 + Math.floor(Math.random() * 40);
-        ctx.fillStyle = `rgb(${v},${v + 3},${v + 7})`;
+        const v = 28 + Math.floor(Math.random() * 40);
+        ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
         ctx.fillRect(Math.random() * size, Math.random() * size, 2, 2);
       }
       // Crisp lane lines
-      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.fillStyle = 'rgba(241,245,249,0.94)';
       ctx.fillRect(14, 0, 7, size);
       ctx.fillRect(size - 21, 0, 7, size);
-      ctx.fillStyle = 'rgba(250,204,21,0.92)';
+      ctx.fillStyle = 'rgba(245,194,17,0.94)';
       for (let y = 0; y < size; y += 64) ctx.fillRect(size / 2 - 2, y, 5, 36);
 
       const rMap = document.createElement('canvas');
       rMap.width = rMap.height = size;
       const rCtx = rMap.getContext('2d');
-      rCtx.fillStyle = '#d4d4d4';
+      rCtx.fillStyle = '#c4c4c4';
       rCtx.fillRect(0, 0, size, size);
       for (let p = 0; p < 8; p++) {
         const px = Math.random() * size;
         const py = Math.random() * size;
         const pr = 20 + Math.random() * 40;
         const g = rCtx.createRadialGradient(px, py, 2, px, py, pr);
-        g.addColorStop(0, 'rgba(180,180,180,0.4)');
-        g.addColorStop(0.65, 'rgba(196,196,196,0.25)');
-        g.addColorStop(1, 'rgba(212,212,212,0)');
+        g.addColorStop(0, 'rgba(150,150,150,0.45)');
+        g.addColorStop(0.65, 'rgba(176,176,176,0.25)');
+        g.addColorStop(1, 'rgba(196,196,196,0)');
         rCtx.fillStyle = g;
         rCtx.beginPath();
         rCtx.arc(px, py, pr, 0, Math.PI * 2);
@@ -1165,25 +1159,25 @@
       document.getElementById('speed-blur').style.opacity = '0';
 
       const s = new THREE.Scene();
-      s.background = new THREE.Color(0x93c5fd);
+      s.background = new THREE.Color(0x5ea3e8);
       s.fog = null;
 
       const floorMat = new THREE.MeshStandardMaterial({
         map: wetAsphaltTex.map,
         roughnessMap: wetAsphaltTex.roughnessMap,
-        roughness: 0.62,
-        metalness: 0.08,
+        roughness: 0.76,
+        metalness: 0.14,
       });
       const floor = new THREE.Mesh(new THREE.CircleGeometry(42, 48), floorMat);
       floor.rotation.x = -Math.PI / 2;
       floor.receiveShadow = true;
       s.add(floor);
 
-      const amb = new THREE.AmbientLight(0xffffff, 1.0);
-      const hemiMenu = new THREE.HemisphereLight(0xf0f9ff, 0xcbd5e1, 1.25);
-      const keyMenu = new THREE.DirectionalLight(0xfffbeb, 2.2);
-      keyMenu.position.set(12, 20, 14);
-      s.add(amb, hemiMenu, keyMenu);
+      const hemiMenu = new THREE.HemisphereLight(0x87ceeb, 0x4b5563, 0.65);
+      const keyMenu = new THREE.DirectionalLight(0xfff5e0, 1.85);
+      keyMenu.position.set(14, 22, 14);
+      keyMenu.castShadow = true;
+      s.add(hemiMenu, keyMenu);
 
       const driftCar = createDriftCarRig();
       driftCar.root.position.set(-2.5, 0, 0.4);
@@ -1244,38 +1238,41 @@
       document.getElementById('alert-status').classList.add('hidden');
       document.getElementById('alert-turbo').classList.add('hidden');
 
-      // Build Mode-Exclusive 3D Scene (100% clear daylight, zero fog)
+      // Build Mode-Exclusive 3D Scene (Realistic Sunny Daylight, Zero Fog)
       const s = new THREE.Scene();
-      s.background = new THREE.Color(0x93c5fd);
+      s.background = new THREE.Color(0x5ea3e8);
       s.fog = null;
 
-      // High-Clarity Bright Daylight Lighting Rig
-      const amb = new THREE.AmbientLight(0xffffff, 0.95);
-      const hemi = new THREE.HemisphereLight(0xf0f9ff, 0xcbd5e1, 1.35);
-      const dir = new THREE.DirectionalLight(0xfffbeb, 2.4);
-      dir.position.set(80, 150, 60);
+      // Natural Daylight Lighting Rig (Soft HemisphereLight + Balanced Sun DirectionalLight with Shadows)
+      const hemi = new THREE.HemisphereLight(0x87ceeb, 0x4b5563, 0.65);
+      const dir = new THREE.DirectionalLight(0xfff5e0, 1.9);
+      dir.position.set(85, 165, 65);
       dir.castShadow = true;
-      dir.shadow.mapSize.set(1024, 1024);
-      const fillDir = new THREE.DirectionalLight(0xe0f2fe, 1.1);
-      fillDir.position.set(-80, 110, -70);
-      s.add(amb, hemi, dir, fillDir);
+      dir.shadow.mapSize.set(2048, 2048);
+      dir.shadow.camera.left = -90;
+      dir.shadow.camera.right = 90;
+      dir.shadow.camera.top = 90;
+      dir.shadow.camera.bottom = -90;
+      dir.shadow.camera.far = 420;
+      dir.shadow.bias = -0.0004;
+      s.add(hemi, dir);
 
-      // Bright concrete ground plane extending cleanly to the horizon
+      // Realistic urban concrete ground plane
       const ground = new THREE.Mesh(
-        new THREE.PlaneGeometry(4000, 4000),
-        new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.78 })
+        new THREE.PlaneGeometry(3600, 3600),
+        new THREE.MeshStandardMaterial({ color: 0x6b7885, roughness: 0.88 })
       );
       ground.rotation.x = -Math.PI / 2;
       ground.position.y = -0.05;
       ground.receiveShadow = true;
       s.add(ground);
 
-      // Wet Reflective Asphalt Track
+      // Realistic Dark Granular Asphalt Track
       const roadMat = new THREE.MeshStandardMaterial({
         map: wetAsphaltTex.map,
         roughnessMap: wetAsphaltTex.roughnessMap,
-        roughness: 0.42,
-        metalness: 0.22,
+        roughness: 0.76,
+        metalness: 0.14,
       });
       s.add(buildRibbonMesh(TRACK_HALF_WIDTH, 0.0, roadMat));
 

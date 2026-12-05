@@ -69,43 +69,43 @@ export interface WetAsphaltTextures {
 export function createWetAsphaltTextures(maxAniso: number): WetAsphaltTextures {
   const size = 512;
 
-  // 1) Albedo map: bright crisp urban racing asphalt with high-contrast lane markings
+  // 1) Albedo map: realistic dark granular asphalt with subtle rubber grooves and crisp lane markings
   const colorCanvas = document.createElement('canvas');
   colorCanvas.width = size;
   colorCanvas.height = size;
   const ctx = colorCanvas.getContext('2d')!;
 
-  ctx.fillStyle = '#4b5563';
+  ctx.fillStyle = '#252a32';
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle light racing-line sheen (no dark puddles)
+  // Realistic subtle tire-wear rubber grooves along both driving lanes
   const drawGroove = (x0: number, x1: number) => {
     const g = ctx.createLinearGradient(x0, 0, x1, 0);
-    g.addColorStop(0, 'rgba(60, 70, 84, 0)');
-    g.addColorStop(0.5, 'rgba(55, 65, 81, 0.28)');
-    g.addColorStop(1, 'rgba(60, 70, 84, 0)');
+    g.addColorStop(0, 'rgba(20, 24, 30, 0)');
+    g.addColorStop(0.5, 'rgba(18, 21, 26, 0.42)');
+    g.addColorStop(1, 'rgba(20, 24, 30, 0)');
     ctx.fillStyle = g;
     ctx.fillRect(x0, 0, x1 - x0, size);
   };
   drawGroove(86, 206);
   drawGroove(306, 426);
 
-  // Crisp mineral aggregate grain for clear speed perception in bright daylight
-  for (let i = 0; i < 8800; i++) {
+  // Fine dark & light mineral aggregate grain for authentic daytime asphalt texture
+  for (let i = 0; i < 12000; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const shade = 74 + Math.floor(Math.random() * 44);
-    ctx.fillStyle = `rgba(${shade},${shade + 4},${shade + 9},0.42)`;
+    const shade = 26 + Math.floor(Math.random() * 42);
+    ctx.fillStyle = `rgba(${shade},${shade + 2},${shade + 5},0.52)`;
     ctx.fillRect(x, y, 2, 2);
   }
 
-  // Crisp bright white outer street borders
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+  // Crisp high-contrast white outer lane borders
+  ctx.fillStyle = 'rgba(241, 245, 249, 0.94)';
   ctx.fillRect(14, 0, 9, size);
   ctx.fillRect(size - 23, 0, 9, size);
 
-  // Bright yellow double center lines
-  ctx.fillStyle = 'rgba(250, 204, 21, 0.96)';
+  // High-contrast golden-yellow double center lines
+  ctx.fillStyle = 'rgba(245, 194, 17, 0.94)';
   for (let y = 10; y < size; y += 64) {
     ctx.fillRect(247, y, 6, 38);
     ctx.fillRect(259, y, 6, 38);
@@ -117,17 +117,17 @@ export function createWetAsphaltTextures(maxAniso: number): WetAsphaltTextures {
   map.wrapT = THREE.RepeatWrapping;
   map.anisotropy = maxAniso;
 
-  // 2) Roughness map (linear): clean uniform crisp sunlit tarmac (no dark patches)
+  // 2) Roughness map (linear): natural granular tarmac (~0.75) with light sun sheen in polished tire tracks (~0.56)
   const roughCanvas = document.createElement('canvas');
   roughCanvas.width = size;
   roughCanvas.height = size;
   const rctx = roughCanvas.getContext('2d')!;
 
-  rctx.fillStyle = 'rgb(185, 185, 185)';
+  rctx.fillStyle = 'rgb(192, 192, 192)';
   rctx.fillRect(0, 0, size, size);
 
-  // Subtle racing line smoothness
-  rctx.fillStyle = 'rgba(150, 150, 150, 0.45)';
+  // Subtle polished tire tracks catching light daytime sun sheen
+  rctx.fillStyle = 'rgba(142, 142, 142, 0.52)';
   rctx.fillRect(118, 0, 56, size);
   rctx.fillRect(338, 0, 56, size);
 
@@ -187,9 +187,9 @@ export function createNightBuildingTextures(
   emissive.height = hTotal;
   const ectx = emissive.getContext('2d')!;
 
-  // Bright clear daylight architectural skyscraper facade base
+  // High-contrast realistic daylight architectural skyscraper facades
   ctx.fillStyle =
-    variant === 'glass' ? '#94a3b8' : variant === 'steel' ? '#cbd5e1' : '#e2e8f0';
+    variant === 'glass' ? '#2c3d52' : variant === 'steel' ? '#475569' : '#7b8594';
   ctx.fillRect(0, 0, wTotal, hTotal);
 
   ectx.fillStyle = '#000000';
@@ -202,28 +202,37 @@ export function createNightBuildingTextures(
   const winW = (wTotal - padX * (cols + 1)) / cols;
   const winH = (hTotal - padY * (rows + 1)) / rows;
 
-  const skyGlassColors = ['#bae6fd', '#e0f2fe', '#7dd3fc', '#f0f9ff', '#dbeafe'];
+  const glassPalette =
+    variant === 'glass'
+      ? ['#4f7ea8', '#5f91bd', '#3a6287', '#73a5cf', '#2f5275']
+      : variant === 'steel'
+        ? ['#647d99', '#526b87', '#7a94b0', '#3f556e']
+        : ['#3b4a5e', '#4c5e75', '#2e3c4e', '#5d718a'];
 
   for (let r = 0; r < rows; r++) {
-    // Crisp architectural floor slab divider
-    ctx.fillStyle = '#64748b';
+    // Crisp architectural concrete/steel floor slab divider
+    ctx.fillStyle = variant === 'concrete' ? '#9aa4b2' : '#1e293b';
     ctx.fillRect(0, r * (winH + padY), wTotal, 4);
 
     for (let c = 0; c < cols; c++) {
       const x = padX + c * (winW + padX);
       const y = padY + r * (winH + padY);
-      const winColor = skyGlassColors[Math.floor(Math.random() * skyGlassColors.length)];
+      const winColor = glassPalette[(r * 7 + c * 3 + Math.floor(Math.random() * 2)) % glassPalette.length];
       ctx.fillStyle = winColor;
       ctx.fillRect(x, y, winW, winH);
 
-      // Subtle bright sky reflection glint
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-      ctx.fillRect(x, y, winW, Math.max(2, winH * 0.32));
+      // Realistic sky gradient glint on upper window pane
+      ctx.fillStyle = 'rgba(219, 234, 254, 0.24)';
+      ctx.fillRect(x, y, winW, Math.max(2, winH * 0.36));
+
+      // Subtle inner sill shadow for crisp architectural depth
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.28)';
+      ctx.fillRect(x, y + winH - 2, winW, 2);
     }
   }
 
-  // Crisp architectural rooftop trim
-  const crownHex = variant === 'glass' ? '#0284c7' : variant === 'steel' ? '#ef4444' : '#f59e0b';
+  // Crisp architectural rooftop parapet trim
+  const crownHex = variant === 'glass' ? '#0ea5e9' : variant === 'steel' ? '#dc2626' : '#d97706';
   ctx.fillStyle = crownHex;
   ctx.fillRect(0, 2, wTotal, 6);
 
@@ -248,24 +257,26 @@ export function createNightSkyDomeTexture(): THREE.CanvasTexture {
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  // Pure crystal-clear blue daylight sky & spotless horizon (zero fog, zero haze)
+  // Realistic clear sunny blue daylight sky gradient (rich azure zenith -> natural sky horizon)
   const grad = ctx.createLinearGradient(0, 0, 0, 512);
-  grad.addColorStop(0.0, '#1d6fe0');
-  grad.addColorStop(0.28, '#3b93f4');
-  grad.addColorStop(0.5, '#7cc6fc');
-  grad.addColorStop(0.58, '#bae6fd');
-  grad.addColorStop(0.66, '#e0f2fe');
-  grad.addColorStop(1.0, '#cbd5e1');
+  grad.addColorStop(0.0, '#134999');
+  grad.addColorStop(0.22, '#2264bd');
+  grad.addColorStop(0.42, '#488ee0');
+  grad.addColorStop(0.54, '#7fb8f0');
+  grad.addColorStop(0.62, '#b8dcf7');
+  grad.addColorStop(0.68, '#d4e8f7');
+  grad.addColorStop(1.0, '#6a7c8c');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 1024, 512);
 
-  // Clean sunlit disc high in the clear sky
-  const sunGrad = ctx.createRadialGradient(740, 102, 6, 740, 102, 90);
-  sunGrad.addColorStop(0, 'rgba(255, 255, 250, 1.0)');
-  sunGrad.addColorStop(0.22, 'rgba(254, 249, 195, 0.72)');
-  sunGrad.addColorStop(1, 'rgba(224, 242, 254, 0)');
+  // Natural warm daytime sun disc in upper sky (no blown-out wash)
+  const sunGrad = ctx.createRadialGradient(740, 104, 5, 740, 104, 82);
+  sunGrad.addColorStop(0, 'rgba(255, 252, 232, 0.96)');
+  sunGrad.addColorStop(0.2, 'rgba(255, 243, 196, 0.55)');
+  sunGrad.addColorStop(0.55, 'rgba(186, 224, 255, 0.14)');
+  sunGrad.addColorStop(1, 'rgba(186, 224, 255, 0)');
   ctx.fillStyle = sunGrad;
-  ctx.fillRect(630, 0, 220, 210);
+  ctx.fillRect(640, 10, 200, 190);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -278,10 +289,11 @@ export function createNightGroundTexture(maxAniso: number): THREE.CanvasTexture 
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#cbd5e1';
+  // Natural sunlit urban concrete/slate terrain base (zero white blowout)
+  ctx.fillStyle = '#687380';
   ctx.fillRect(0, 0, 512, 512);
 
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+  ctx.strokeStyle = 'rgba(71, 85, 105, 0.55)';
   ctx.lineWidth = 2;
   for (let i = 0; i <= 512; i += 64) {
     ctx.beginPath();
@@ -294,9 +306,9 @@ export function createNightGroundTexture(maxAniso: number): THREE.CanvasTexture 
     ctx.stroke();
   }
 
-  for (let i = 0; i < 5000; i++) {
-    const s = 185 + Math.floor(Math.random() * 40);
-    ctx.fillStyle = `rgba(${s},${s + 3},${s + 6},0.35)`;
+  for (let i = 0; i < 6000; i++) {
+    const s = 82 + Math.floor(Math.random() * 44);
+    ctx.fillStyle = `rgba(${s},${s + 4},${s + 7},0.38)`;
     ctx.fillRect(Math.random() * 512, Math.random() * 512, 3, 3);
   }
 
@@ -1579,11 +1591,11 @@ export function createNightCityHdriEnvironment(
   pmrem.compileEquirectangularShader();
 
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0xdbeafe);
+  envScene.background = new THREE.Color(0x5fa4e8);
 
-  // Bright daylight sky dome panels for crisp, bright reflections across car paint & visor
-  const overheadStripGeo = new THREE.PlaneGeometry(40, 8);
-  const lightColors = [0xffffff, 0xf0f9ff, 0xe0f2fe, 0xfef9c3, 0xffffff, 0xe0f2fe];
+  // Realistic daylight sky dome panels for natural metallic clearcoat reflections without white blowout
+  const overheadStripGeo = new THREE.PlaneGeometry(34, 6);
+  const lightColors = [0x93c5fd, 0xbfdbfe, 0x7dd3fc, 0xfff3d1, 0x93c5fd, 0xbfe0fa];
 
   for (let i = 0; i < 10; i++) {
     const angle = (i / 10) * Math.PI * 2;
@@ -1599,31 +1611,30 @@ export function createNightCityHdriEnvironment(
     envScene.add(strip);
   }
 
-  // Bright overhead daylight studio softboxes for vibrant car clearcoat
-  const topLightGeo = new THREE.PlaneGeometry(46, 12);
-  const topLightMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
-  for (let z = -18; z <= 18; z += 12) {
-    const bar = new THREE.Mesh(topLightGeo, topLightMat);
-    bar.position.set(0, 22, z);
-    bar.rotation.x = Math.PI / 2;
-    envScene.add(bar);
-  }
+  // Natural warm sun highlight overhead for crisp specular streaks on F1 & JDM bodywork
+  const sunPanel = new THREE.Mesh(
+    new THREE.PlaneGeometry(18, 12),
+    new THREE.MeshBasicMaterial({ color: 0xfff7df, side: THREE.DoubleSide })
+  );
+  sunPanel.position.set(12, 22, 10);
+  sunPanel.lookAt(0, 0, 0);
+  envScene.add(sunPanel);
 
-  // Bright clean horizon panels
-  const horizonGeo = new THREE.BoxGeometry(14, 7, 0.5);
+  // Grounded urban horizon reflection ring (prevents washed-out lower reflections)
+  const horizonGeo = new THREE.BoxGeometry(14, 6.5, 0.5);
   for (let i = 0; i < 16; i++) {
     const a = (i / 16) * Math.PI * 2;
     const r = 30;
     const mat = new THREE.MeshBasicMaterial({
-      color: i % 2 === 0 ? 0xf8fafc : 0xbae6fd,
+      color: i % 2 === 0 ? 0x526378 : 0x6b7f96,
     });
     const panel = new THREE.Mesh(horizonGeo, mat);
-    panel.position.set(Math.cos(a) * r, 4 + (i % 2) * 2, Math.sin(a) * r);
-    panel.lookAt(0, 4, 0);
+    panel.position.set(Math.cos(a) * r, 3.2 + (i % 2) * 1.6, Math.sin(a) * r);
+    panel.lookAt(0, 3.2, 0);
     envScene.add(panel);
   }
 
-  const envRT = pmrem.fromScene(envScene, 0.03);
+  const envRT = pmrem.fromScene(envScene, 0.04);
   envScene.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const m = obj as THREE.Mesh;

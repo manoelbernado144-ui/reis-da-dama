@@ -810,7 +810,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
       <div
         onTouchStart={() => engineRef.current?.unlockAudio()}
         onPointerDown={() => engineRef.current?.unlockAudio()}
-        className="fixed inset-0 z-[55] overflow-hidden bg-sky-200 select-none"
+        className="fixed inset-0 z-[55] overflow-hidden bg-sky-500 select-none"
       >
         {/* Isolated WebGL Canvas Mount */}
         <div ref={canvasMountRef} className="absolute inset-0" />

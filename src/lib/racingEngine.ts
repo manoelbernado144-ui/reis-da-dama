@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { CorridaTelemetryPacket } from '../types';
@@ -467,11 +466,11 @@ function createCurbTexture(maxAniso: number): THREE.CanvasTexture {
   const stripeH = 64;
   for (let y = 0; y < 256; y += stripeH) {
     const isRed = (y / stripeH) % 2 === 0;
-    ctx.fillStyle = isRed ? '#dc2626' : '#f8fafc';
+    ctx.fillStyle = isRed ? '#c81e1e' : '#f1f5f9';
     ctx.fillRect(0, y, 128, stripeH);
-    ctx.fillStyle = 'rgba(0,0,0,0.14)';
-    ctx.fillRect(0, y, 128, 4);
-    ctx.fillRect(0, y + stripeH - 4, 128, 4);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
+    ctx.fillRect(0, y, 128, 5);
+    ctx.fillRect(0, y + stripeH - 5, 128, 5);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -2096,7 +2095,7 @@ export class RacingEngine {
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.38;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     if (!this.isSoftwareGl) {
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -2109,59 +2108,44 @@ export class RacingEngine {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x7cc6fc);
-    // Zero fog for 100% crisp, clear visibility across the entire circuit and horizon
+    this.scene.background = new THREE.Color(0x5ea3e8);
     this.scene.fog = null;
 
-    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.3, 6000);
+    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.3, 3000);
 
-    // Bright Daylight HDRI Environment Map for crisp, clear PBR reflections
-    const brightHdri = createNightCityHdriEnvironment(this.renderer);
-    this.pmremGenerator = brightHdri.pmrem;
-    this.envRenderTarget = brightHdri.envRT;
+    // Balanced Sunny Daylight HDRI Environment Map for realistic PBR car reflections without white blowout
+    const daylightHdri = createNightCityHdriEnvironment(this.renderer);
+    this.pmremGenerator = daylightHdri.pmrem;
+    this.envRenderTarget = daylightHdri.envRT;
     this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 1.55;
+    this.scene.environmentIntensity = 0.72;
 
-    // High-clarity bright daylight lighting rig (Ambient + Hemisphere + Sun Key + Opposite Fill)
-    const ambient = new THREE.AmbientLight(0xffffff, 0.95);
-    this.scene.add(ambient);
-
-    const hemi = new THREE.HemisphereLight(0xf0f9ff, 0xcbd5e1, 1.35);
+    // Natural Sunny Daylight Rig: Soft Sky/Ground HemisphereLight + Balanced Warm Sun with Dynamic Shadows
+    const hemi = new THREE.HemisphereLight(0x87ceeb, 0x4b5563, 0.65);
     this.scene.add(hemi);
 
-    this.sunLight = new THREE.DirectionalLight(0xfffbeb, 2.5);
-    this.sunLight.position.set(110, 165, 85);
+    this.sunLight = new THREE.DirectionalLight(0xfff5e0, 1.9);
+    this.sunLight.position.set(110, 175, 90);
     if (!this.isSoftwareGl) {
       this.sunLight.castShadow = true;
       this.sunLight.shadow.mapSize.set(2048, 2048);
       this.sunLight.shadow.camera.near = 10;
-      this.sunLight.shadow.camera.far = 360;
-      const d = 75;
+      this.sunLight.shadow.camera.far = 420;
+      const d = 85;
       this.sunLight.shadow.camera.left = -d;
       this.sunLight.shadow.camera.right = d;
       this.sunLight.shadow.camera.top = d;
       this.sunLight.shadow.camera.bottom = -d;
-      this.sunLight.shadow.bias = -0.0005;
-      this.sunLight.shadow.normalBias = 0.02;
+      this.sunLight.shadow.bias = -0.0004;
+      this.sunLight.shadow.normalBias = 0.025;
     }
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    const fillLight = new THREE.DirectionalLight(0xe0f2fe, 1.15);
-    fillLight.position.set(-100, 120, -90);
-    this.scene.add(fillLight);
-
-    // Razor-sharp GPU Post-Processing Pipeline (minimal crisp bloom + speed blur + OutputPass)
+    // Clean Post-Processing Pipeline (UnrealBloomPass removed completely for zero blown-out glare)
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      const bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(width, height),
-        0.06,
-        0.12,
-        0.98
-      );
-      this.composer.addPass(bloomPass);
       this.motionBlurPass = new ShaderPass(RadialMotionBlurShader);
       this.composer.addPass(this.motionBlurPass);
       this.composer.addPass(new OutputPass());
@@ -2267,30 +2251,30 @@ export class RacingEngine {
       return true;
     };
 
-    // 1. Crystal-Clear Blue Sky Dome & Clean Horizon
+    // 1. Realistic Sunny Blue Sky Dome (radius 2400 stays safely inside camera.far = 3000)
     const skyTex = createNightSkyDomeTexture();
     const skyMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(3200, 32, 20),
+      new THREE.SphereGeometry(2400, 32, 20),
       new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, depthWrite: false, fog: false })
     );
     this.scene.add(skyMesh);
 
-    // 2. Clean Bright Urban Ground Plane extending smoothly to the horizon
+    // 2. Realistic Urban Ground Plane extending smoothly to the horizon
     const urbanGroundTex = createNightGroundTexture(maxAniso);
     const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(4400, 4400),
-      new THREE.MeshStandardMaterial({ map: urbanGroundTex, roughness: 0.78, metalness: 0.08 })
+      new THREE.PlaneGeometry(3800, 3800),
+      new THREE.MeshStandardMaterial({ map: urbanGroundTex, roughness: 0.88, metalness: 0.04 })
     );
     ground.rotation.x = -Math.PI / 2;
     ground.position.set(100, 0, 0);
     ground.receiveShadow = !this.isSoftwareGl;
     this.scene.add(ground);
 
-    // 3. Bright Clean Urban Concrete Sidewalks
+    // 3. Realistic Medium Concrete Urban Sidewalks
     const sidewalkMat = new THREE.MeshStandardMaterial({
-      color: 0xdbe4ee,
-      roughness: 0.72,
-      metalness: 0.05,
+      color: 0x8d97a6,
+      roughness: 0.86,
+      metalness: 0.04,
     });
     const runoffL = new THREE.Mesh(
       buildTrackRibbon(samples, -(TRACK_HALF_WIDTH + 6.5), -TRACK_HALF_WIDTH, 0.04, 0.04, 120),
@@ -2304,18 +2288,16 @@ export class RacingEngine {
     runoffR.receiveShadow = !this.isSoftwareGl;
     this.scene.add(runoffL, runoffR);
 
-    // 4. Crisp High-Visibility Racing Asphalt Surface
+    // 4. Realistic Dark Granular Asphalt Surface with Light Natural Specular Reflections
     const wetAsphalt = createWetAsphaltTextures(maxAniso);
-    const roadMat = new THREE.MeshPhysicalMaterial({
+    const roadMat = new THREE.MeshStandardMaterial({
       map: wetAsphalt.map,
       roughnessMap: wetAsphalt.roughnessMap,
       bumpMap: wetAsphalt.bumpMap,
-      bumpScale: 0.03,
-      roughness: 0.68,
-      metalness: 0.06,
-      clearcoat: 0.22,
-      clearcoatRoughness: 0.35,
-      envMapIntensity: 0.95,
+      bumpScale: 0.045,
+      roughness: 0.78,
+      metalness: 0.14,
+      envMapIntensity: 0.85,
     });
     const roadMesh = new THREE.Mesh(
       buildTrackRibbon(samples, -TRACK_HALF_WIDTH, TRACK_HALF_WIDTH, 0.06, 0.06, 125),
@@ -2324,12 +2306,12 @@ export class RacingEngine {
     roadMesh.receiveShadow = !this.isSoftwareGl;
     this.scene.add(roadMesh);
 
-    // 5. Crisp High-Contrast Racing Curbs along both edges
+    // 5. High-Contrast Red & White Racing Curbs (Zebras)
     const curbTex = createCurbTexture(maxAniso);
     const curbMat = new THREE.MeshStandardMaterial({
       map: curbTex,
-      roughness: 0.55,
-      metalness: 0.06,
+      roughness: 0.62,
+      metalness: 0.05,
     });
     const curbLeft = new THREE.Mesh(
       buildTrackRibbon(samples, -(TRACK_HALF_WIDTH + 1.55), -TRACK_HALF_WIDTH + 0.12, 0.075, 0.12, 180),
@@ -2343,16 +2325,16 @@ export class RacingEngine {
     curbRight.receiveShadow = !this.isSoftwareGl;
     this.scene.add(curbLeft, curbRight);
 
-    // 6. Bright Urban Concrete Jersey Barriers (Inner barrier cleanly opens at all 4 shortcut mouths!)
+    // 6. Contrasting Concrete Jersey Barriers with Dynamic Shadows
     const barrierMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      metalness: 0.08,
-      roughness: 0.68,
+      color: 0xb8c2ce,
+      metalness: 0.06,
+      roughness: 0.76,
       side: THREE.DoubleSide,
     });
     const topBandMat = new THREE.MeshStandardMaterial({
-      color: 0x475569,
-      metalness: 0.35,
+      color: 0x334155,
+      metalness: 0.38,
       roughness: 0.45,
       side: THREE.DoubleSide,
     });
@@ -2367,6 +2349,12 @@ export class RacingEngine {
       buildGuardRailRibbon(samples, railOffset, 1.15, 1.32, this.circuit.innerBarrierGaps),
       topBandMat
     );
+    if (!this.isSoftwareGl) {
+      railL.castShadow = true;
+      railL.receiveShadow = true;
+      railR.castShadow = true;
+      railR.receiveShadow = true;
+    }
     this.scene.add(railL, railLTop, railR, railRTop);
 
     // Instanced Urban Streetlights lining the avenues (skipping inner shortcut gaps)
@@ -2396,10 +2384,10 @@ export class RacingEngine {
     const armGeo = new THREE.BoxGeometry(2.4, 0.14, 0.14);
     const lampHeadGeo = new THREE.BoxGeometry(0.9, 0.16, 0.34);
     const lampGlowMat = new THREE.MeshStandardMaterial({
-      color: 0xfef9c3,
-      emissive: 0xfef08a,
-      emissiveIntensity: 1.6,
-      roughness: 0.25,
+      color: 0xe2e8f0,
+      emissive: 0xfff8e1,
+      emissiveIntensity: 0.12,
+      roughness: 0.4,
     });
 
     const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, lampPositions.length);
@@ -2485,6 +2473,8 @@ export class RacingEngine {
 
     const towerL = new THREE.Mesh(new THREE.BoxGeometry(1.1, 10.5, 1.4), towerMat);
     towerL.position.set(-span, 5.25, 0);
+    towerL.castShadow = !this.isSoftwareGl;
+    towerL.receiveShadow = !this.isSoftwareGl;
     gantry.add(towerL);
 
     const towerR = towerL.clone();
@@ -2496,14 +2486,13 @@ export class RacingEngine {
       new THREE.BoxGeometry(span * 2 + 1.2, 2.35, 1.3),
       new THREE.MeshStandardMaterial({
         map: bannerTex,
-        emissiveMap: bannerTex,
-        emissive: 0xffffff,
-        emissiveIntensity: 1.05,
-        roughness: 0.35,
-        metalness: 0.25,
+        roughness: 0.45,
+        metalness: 0.22,
       })
     );
     bridge.position.set(0, 9.5, 0);
+    bridge.castShadow = !this.isSoftwareGl;
+    bridge.receiveShadow = !this.isSoftwareGl;
     gantry.add(bridge);
 
     this.gantryLightMats = [];
@@ -2531,7 +2520,7 @@ export class RacingEngine {
     }
     this.scene.add(gantry);
 
-    // 8B. Animated Start-Line Referee with Flags + Dedicated Marshal Spotlight
+    // 8B. Animated Start-Line Referee with Flags
     const refX = startSample.x + startSample.nx * 0.4;
     const refZ = startSample.z + startSample.nz * 0.4 - startSample.tz * 4.2;
     this.starterReferee = createStarterRefereeRig(refX, refZ, startAngle + Math.PI, checkTex);
@@ -2540,35 +2529,19 @@ export class RacingEngine {
     // 8C. Spectator Crowd Behind Protective Barriers + Real-Time Camera Flashes
     this.crowdFlashes = createCrowdAndFlashes(this.scene, samples, railOffset, this.isSoftwareGl);
 
-    // 8D. Urban Neon Accent PointLights along Start Straight & Drift Corners (reflecting on wet asphalt!)
-    const urbanLights: Array<[number, number, number, number, number, number]> = [
-      [startSample.x - 10, 7.5, startSample.z + 6, 0x22d3ee, 28, 42],
-      [startSample.x + 10, 7.5, startSample.z - 8, 0xec4899, 28, 42],
-      [startSample.x, 8.5, startSample.z + 18, 0xf59e0b, 22, 38],
-      [52, 8.5, -210, 0x06b6d4, 24, 48],
-      [198, 8.5, -145, 0xf43f5e, 24, 48],
-      [128, 8.5, -12, 0xa855f7, 24, 48],
-      [172, 8.5, 215, 0x22d3ee, 24, 48],
-    ];
-    for (const [lx, ly, lz, hex, intensity, dist] of urbanLights) {
-      const pl = new THREE.PointLight(hex, intensity, dist, 1.5);
-      pl.position.set(lx, ly, lz);
-      this.scene.add(pl);
-    }
-
-    // 8E. Mode-exclusive Glowing Street Billboards
+    // 8E. Mode-exclusive Daylight Street Billboards (natural matte/satin finish, zero night blowout)
     const billboardConfigs: Array<{ x: number; y: number; z: number; yaw: number; title: string; sub: string; hex: string }> =
       this.gameMode === 'drift'
         ? [
             { x: -17.5, y: 8.5, z: -26, yaw: Math.PI * 0.5, title: 'DRIFT KING', sub: 'UNDERGROUND CLUB', hex: '#06b6d4' },
-            { x: 17.5, y: 8.5, z: -58, yaw: -Math.PI * 0.5, title: 'NITRO NOS', sub: 'TOKYO MIDNIGHT', hex: '#ec4899' },
-            { x: -17.5, y: 9.0, z: -102, yaw: Math.PI * 0.5, title: 'TURBO GP', sub: 'WET ASPHALT PRO', hex: '#f59e0b' },
-            { x: 17.5, y: 8.5, z: 32, yaw: -Math.PI * 0.5, title: 'JDM TUNERS', sub: 'STREET CIRCUIT', hex: '#a855f7' },
+            { x: 17.5, y: 8.5, z: -58, yaw: -Math.PI * 0.5, title: 'NITRO NOS', sub: 'STREET CIRCUIT', hex: '#ec4899' },
+            { x: -17.5, y: 9.0, z: -102, yaw: Math.PI * 0.5, title: 'TURBO GP', sub: 'PRO DRIFT SERIES', hex: '#f59e0b' },
+            { x: 17.5, y: 8.5, z: 32, yaw: -Math.PI * 0.5, title: 'JDM TUNERS', sub: 'DAYLIGHT GP', hex: '#a855f7' },
           ]
         : [
-            { x: -17.5, y: 8.5, z: -26, yaw: Math.PI * 0.5, title: 'SCUDERIA F1', sub: 'NIGHT STREET GP', hex: '#ef4444' },
+            { x: -17.5, y: 8.5, z: -26, yaw: Math.PI * 0.5, title: 'SCUDERIA F1', sub: 'STREET GRAND PRIX', hex: '#ef4444' },
             { x: 17.5, y: 8.5, z: -58, yaw: -Math.PI * 0.5, title: 'DRS ZONE', sub: 'ERS OVERTAKE +3X', hex: '#10b981' },
-            { x: -17.5, y: 9.0, z: -102, yaw: Math.PI * 0.5, title: 'PIRELLI P-ZERO', sub: 'MONACO · VEGAS GP', hex: '#facc15' },
+            { x: -17.5, y: 9.0, z: -102, yaw: Math.PI * 0.5, title: 'PIRELLI P-ZERO', sub: 'MONACO · STREET GP', hex: '#facc15' },
             { x: 17.5, y: 8.5, z: 32, yaw: -Math.PI * 0.5, title: 'PIT LANE 80', sub: 'OFFICIAL FIA CIRCUIT', hex: '#06b6d4' },
           ];
     const boardGeo = new THREE.BoxGeometry(11.5, 4.3, 0.45);
@@ -2576,14 +2549,13 @@ export class RacingEngine {
       const bTex = createNeonBillboardTexture(bc.title, bc.sub, bc.hex, maxAniso);
       const bMat = new THREE.MeshStandardMaterial({
         map: bTex,
-        emissiveMap: bTex,
-        emissive: 0xffffff,
-        emissiveIntensity: 1.5,
-        roughness: 0.25,
+        roughness: 0.48,
+        metalness: 0.12,
       });
       const board = new THREE.Mesh(boardGeo, bMat);
       board.position.set(bc.x, bc.y, bc.z);
       board.rotation.y = bc.yaw;
+      board.castShadow = !this.isSoftwareGl;
       this.scene.add(board);
     }
 
@@ -2617,23 +2589,26 @@ export class RacingEngine {
       const pitRoad = new THREE.Mesh(
         new THREE.PlaneGeometry(7.2, 136),
         new THREE.MeshStandardMaterial({
-          color: 0x64748b,
-          roughness: 0.68,
-          metalness: 0.08,
+          color: 0x303640,
+          roughness: 0.78,
+          metalness: 0.12,
         })
       );
       pitRoad.rotation.x = -Math.PI / 2;
       pitRoad.position.set(-18.2, 0.068, -18);
+      pitRoad.receiveShadow = !this.isSoftwareGl;
       pitGroup.add(pitRoad);
 
-      const garageMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5, metalness: 0.2 });
-      const pitRedGlow = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 0.9 });
-      const pitCyanGlow = new THREE.MeshStandardMaterial({ color: 0x06b6d4, emissive: 0x06b6d4, emissiveIntensity: 0.9 });
+      const garageMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.62, metalness: 0.22 });
+      const pitRedAccent = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.42, metalness: 0.15 });
+      const pitCyanAccent = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.42, metalness: 0.15 });
       for (let pz = 34; pz >= -72; pz -= 16) {
         const bay = new THREE.Mesh(new THREE.BoxGeometry(5.5, 4.6, 13.5), garageMat);
         bay.position.set(-24.4, 2.3, pz);
+        bay.castShadow = !this.isSoftwareGl;
+        bay.receiveShadow = !this.isSoftwareGl;
         pitGroup.add(bay);
-        const strip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.28, 12.6), pz > -18 ? pitRedGlow : pitCyanGlow);
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.28, 12.6), pz > -18 ? pitRedAccent : pitCyanAccent);
         strip.position.set(-21.6, 4.2, pz);
         pitGroup.add(strip);
       }
@@ -2642,7 +2617,7 @@ export class RacingEngine {
       const drsGlowMat = new THREE.MeshBasicMaterial({
         color: 0x10b981,
         transparent: true,
-        opacity: 0.5,
+        opacity: 0.52,
         depthWrite: false,
       });
       const drsIdxRanges: Array<[number, number]> = [
@@ -2663,21 +2638,21 @@ export class RacingEngine {
       this.scene.add(pitGroup);
     }
 
-    // 9. TWO BRIGHT HIGH-SPEED URBAN SHORTCUTS (PARKING GARAGE VIADUCT + JUMP RAMP)
+    // 9. TWO REALISTIC HIGH-SPEED URBAN SHORTCUTS (PARKING GARAGE VIADUCT + JUMP RAMP)
     const shortcutConcreteMat = new THREE.MeshStandardMaterial({
-      color: 0xcbd5e1,
-      roughness: 0.72,
+      color: 0x9aa4b2,
+      roughness: 0.8,
       metalness: 0.06,
     });
     const shortcutDarkConcreteMat = new THREE.MeshStandardMaterial({
-      color: 0x94a3b8,
-      roughness: 0.75,
+      color: 0x64748b,
+      roughness: 0.84,
       metalness: 0.08,
     });
     const shortcutAsphaltMat = new THREE.MeshStandardMaterial({
-      color: 0x526074,
-      roughness: 0.72,
-      metalness: 0.06,
+      color: 0x2d333d,
+      roughness: 0.8,
+      metalness: 0.1,
     });
     const conePositions: Array<[number, number]> = [];
 
@@ -3183,6 +3158,8 @@ export class RacingEngine {
     byMat.forEach((group, mIdx) => {
       if (group.length === 0) return;
       const inst = new THREE.InstancedMesh(unitBox, buildingMats[mIdx], group.length);
+      inst.castShadow = !this.isSoftwareGl;
+      inst.receiveShadow = !this.isSoftwareGl;
       group.forEach((b, idx) => {
         dummy.position.set(b.x, b.h * 0.5, b.z);
         dummy.rotation.set(0, b.yaw, 0);
@@ -3196,6 +3173,8 @@ export class RacingEngine {
 
     if (buildingSpecs.length > 0) {
       const capInst = new THREE.InstancedMesh(unitBox, roofCapMat, buildingSpecs.length);
+      capInst.castShadow = !this.isSoftwareGl;
+      capInst.receiveShadow = !this.isSoftwareGl;
       buildingSpecs.forEach((b, idx) => {
         dummy.position.set(b.x, b.h + 0.6, b.z);
         dummy.rotation.set(0, b.yaw, 0);
@@ -3207,16 +3186,13 @@ export class RacingEngine {
       this.scene.add(capInst);
     }
 
-    // 12. Distant Nocturnal Metropolis Skyline Ring (Illuminated Horizon Towers)
+    // 12. Distant Sunlit Metropolis Skyline Ring (Crisp Horizon Towers, Zero Night Glow)
     const skylineCount = 38;
     const skylineMat = new THREE.MeshStandardMaterial({
       map: nightGlass.map,
-      emissiveMap: nightGlass.emissiveMap,
-      emissive: 0x93c5fd,
-      emissiveIntensity: 0.85,
-      color: 0x1e293b,
-      roughness: 0.35,
-      metalness: 0.5,
+      color: 0x7c8ea3,
+      roughness: 0.58,
+      metalness: 0.24,
     });
     const skylineInst = new THREE.InstancedMesh(unitBox, skylineMat, skylineCount);
     for (let i = 0; i < skylineCount; i++) {
