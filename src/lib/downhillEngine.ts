@@ -194,39 +194,22 @@ function createSunnyAlpineSkyTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
 
   const grad = ctx.createLinearGradient(0, 0, 0, 512);
-  grad.addColorStop(0.0, '#125ec4');
-  grad.addColorStop(0.26, '#2d84e8');
-  grad.addColorStop(0.46, '#7ec3fa');
-  grad.addColorStop(0.55, '#d5ecff');
-  grad.addColorStop(0.62, '#a3c9e0');
-  grad.addColorStop(1.0, '#3a5837');
+  grad.addColorStop(0.0, '#1d6fe0');
+  grad.addColorStop(0.28, '#3b93f4');
+  grad.addColorStop(0.48, '#7cc6fc');
+  grad.addColorStop(0.56, '#bfe6ff');
+  grad.addColorStop(0.64, '#e0f2fe');
+  grad.addColorStop(1.0, '#4f7a44');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 1024, 512);
 
-  // Bright midday sun glow
-  const sunGrad = ctx.createRadialGradient(320, 145, 8, 320, 145, 130);
-  sunGrad.addColorStop(0, 'rgba(255, 255, 240, 1)');
-  sunGrad.addColorStop(0.22, 'rgba(255, 248, 210, 0.65)');
-  sunGrad.addColorStop(1, 'rgba(255, 248, 220, 0)');
+  // Clean crisp midday sun disc
+  const sunGrad = ctx.createRadialGradient(320, 135, 6, 320, 135, 95);
+  sunGrad.addColorStop(0, 'rgba(255, 255, 245, 1)');
+  sunGrad.addColorStop(0.2, 'rgba(255, 250, 220, 0.65)');
+  sunGrad.addColorStop(1, 'rgba(255, 250, 220, 0)');
   ctx.fillStyle = sunGrad;
-  ctx.fillRect(160, 10, 320, 280);
-
-  // Crisp fluffy daylight cumulus clouds
-  for (let i = 0; i < 48; i++) {
-    const cx = Math.random() * 1024;
-    const cy = 80 + Math.random() * 155;
-    const puffs = 3 + Math.floor(Math.random() * 4);
-    for (let p = 0; p < puffs; p++) {
-      const px = cx + (p - puffs / 2) * (16 + Math.random() * 14);
-      const py = cy + (Math.random() - 0.5) * 10;
-      const rx = 24 + Math.random() * 40;
-      const ry = 10 + Math.random() * 14;
-      ctx.fillStyle = `rgba(255, 255, 255, ${0.42 + Math.random() * 0.34})`;
-      ctx.beginPath();
-      ctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
+  ctx.fillRect(200, 20, 240, 230);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -992,10 +975,10 @@ export class DownhillEngine {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x95ccf8);
-    this.scene.fog = new THREE.FogExp2(0xb9dcf9, 0.00125);
+    this.scene.background = new THREE.Color(0x7cc6fc);
+    this.scene.fog = null;
 
-    this.camera = new THREE.PerspectiveCamera(64, width / height, 0.25, 1600);
+    this.camera = new THREE.PerspectiveCamera(64, width / height, 0.25, 6000);
 
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.envRenderTarget = this.pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
@@ -1052,10 +1035,10 @@ export class DownhillEngine {
   private buildAlpineWorld(maxAniso: number) {
     const samples = this.trail.samples;
 
-    // 1. Sunny Blue Sky Dome with Fluffy Clouds
+    // 1. Crystal-Clear Blue Sky Dome & Clean Horizon
     const skyTex = createSunnyAlpineSkyTexture();
     const sky = new THREE.Mesh(
-      new THREE.SphereGeometry(1250, 32, 20),
+      new THREE.SphereGeometry(3200, 32, 20),
       new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, depthWrite: false, fog: false })
     );
     sky.position.set(0, 80, -650);
@@ -1093,9 +1076,9 @@ export class DownhillEngine {
     rightBankInner.receiveShadow = !this.isSoftwareGl;
     this.scene.add(leftBankInner, rightBankInner, leftBankOuter, rightBankOuter);
 
-    // Valley meadow floor beneath finish area
+    // Valley meadow floor extending cleanly to the horizon
     const valleyFloor = new THREE.Mesh(
-      new THREE.PlaneGeometry(1800, 2200),
+      new THREE.PlaneGeometry(4400, 4400),
       slopeMat
     );
     valleyFloor.rotation.x = -Math.PI / 2;

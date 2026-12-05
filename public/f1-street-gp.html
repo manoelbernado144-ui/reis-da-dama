@@ -631,16 +631,16 @@
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     mount.appendChild(renderer.domElement);
 
-    const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.25, 950);
+    const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.25, 6000);
     let scene = new THREE.Scene();
 
     const composer = new EffectComposer(renderer);
     const renderPass = new RenderPass(scene, camera);
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.16,
-      0.22,
-      0.95
+      0.06,
+      0.12,
+      0.98
     );
     composer.addPass(renderPass);
     composer.addPass(bloomPass);
@@ -1260,9 +1260,9 @@
       fillDir.position.set(-80, 110, -70);
       s.add(amb, hemi, dir, fillDir);
 
-      // Bright concrete ground plane
+      // Bright concrete ground plane extending cleanly to the horizon
       const ground = new THREE.Mesh(
-        new THREE.PlaneGeometry(900, 900),
+        new THREE.PlaneGeometry(4000, 4000),
         new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.78 })
       );
       ground.rotation.x = -Math.PI / 2;

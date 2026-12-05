@@ -248,38 +248,24 @@ export function createNightSkyDomeTexture(): THREE.CanvasTexture {
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  // Bright, crystal-clear blue daylight sky (zero fog, zero dark smog)
+  // Pure crystal-clear blue daylight sky & spotless horizon (zero fog, zero haze)
   const grad = ctx.createLinearGradient(0, 0, 0, 512);
-  grad.addColorStop(0.0, '#2563eb');
-  grad.addColorStop(0.24, '#3b82f6');
-  grad.addColorStop(0.46, '#7dd3fc');
-  grad.addColorStop(0.56, '#bae6fd');
-  grad.addColorStop(0.64, '#e0f2fe');
-  grad.addColorStop(0.75, '#f0f9ff');
-  grad.addColorStop(1.0, '#e2e8f0');
+  grad.addColorStop(0.0, '#1d6fe0');
+  grad.addColorStop(0.28, '#3b93f4');
+  grad.addColorStop(0.5, '#7cc6fc');
+  grad.addColorStop(0.58, '#bae6fd');
+  grad.addColorStop(0.66, '#e0f2fe');
+  grad.addColorStop(1.0, '#cbd5e1');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 1024, 512);
 
-  // Crisp sunlit disc in upper clear sky
-  const sunGrad = ctx.createRadialGradient(740, 108, 8, 740, 108, 120);
+  // Clean sunlit disc high in the clear sky
+  const sunGrad = ctx.createRadialGradient(740, 102, 6, 740, 102, 90);
   sunGrad.addColorStop(0, 'rgba(255, 255, 250, 1.0)');
-  sunGrad.addColorStop(0.18, 'rgba(254, 249, 195, 0.82)');
-  sunGrad.addColorStop(0.5, 'rgba(224, 242, 254, 0.25)');
+  sunGrad.addColorStop(0.22, 'rgba(254, 249, 195, 0.72)');
   sunGrad.addColorStop(1, 'rgba(224, 242, 254, 0)');
   ctx.fillStyle = sunGrad;
-  ctx.fillRect(600, 0, 280, 240);
-
-  // Clean bright white sunlit clouds high in the sky
-  for (let i = 0; i < 28; i++) {
-    const cx = Math.random() * 1024;
-    const cy = 75 + Math.random() * 135;
-    const rx = 38 + Math.random() * 72;
-    const ry = 8 + Math.random() * 15;
-    ctx.fillStyle = `rgba(255, 255, 255, ${0.42 + Math.random() * 0.34})`;
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  ctx.fillRect(630, 0, 220, 210);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

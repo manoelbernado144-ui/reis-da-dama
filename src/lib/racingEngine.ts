@@ -2109,11 +2109,11 @@ export class RacingEngine {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x93c5fd);
-    // Zero fog for 100% crisp, clear visibility across the entire circuit
+    this.scene.background = new THREE.Color(0x7cc6fc);
+    // Zero fog for 100% crisp, clear visibility across the entire circuit and horizon
     this.scene.fog = null;
 
-    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.3, 1450);
+    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.3, 6000);
 
     // Bright Daylight HDRI Environment Map for crisp, clear PBR reflections
     const brightHdri = createNightCityHdriEnvironment(this.renderer);
@@ -2151,15 +2151,15 @@ export class RacingEngine {
     fillLight.position.set(-100, 120, -90);
     this.scene.add(fillLight);
 
-    // Crisp GPU Post-Processing Pipeline (subtle clean bloom + speed blur + OutputPass)
+    // Razor-sharp GPU Post-Processing Pipeline (minimal crisp bloom + speed blur + OutputPass)
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       const bloomPass = new UnrealBloomPass(
         new THREE.Vector2(width, height),
-        0.18,
-        0.22,
-        0.95
+        0.06,
+        0.12,
+        0.98
       );
       this.composer.addPass(bloomPass);
       this.motionBlurPass = new ShaderPass(RadialMotionBlurShader);
@@ -2267,19 +2267,19 @@ export class RacingEngine {
       return true;
     };
 
-    // 1. Midnight Underground Neon City Sky Dome
+    // 1. Crystal-Clear Blue Sky Dome & Clean Horizon
     const skyTex = createNightSkyDomeTexture();
     const skyMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(980, 32, 20),
+      new THREE.SphereGeometry(3200, 32, 20),
       new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, depthWrite: false, fog: false })
     );
     this.scene.add(skyMesh);
 
-    // 2. Nocturnal Rain-Dampened Urban Ground Plane
+    // 2. Clean Bright Urban Ground Plane extending smoothly to the horizon
     const urbanGroundTex = createNightGroundTexture(maxAniso);
     const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(1700, 1700),
-      new THREE.MeshStandardMaterial({ map: urbanGroundTex, roughness: 0.78, metalness: 0.14 })
+      new THREE.PlaneGeometry(4400, 4400),
+      new THREE.MeshStandardMaterial({ map: urbanGroundTex, roughness: 0.78, metalness: 0.08 })
     );
     ground.rotation.x = -Math.PI / 2;
     ground.position.set(100, 0, 0);
