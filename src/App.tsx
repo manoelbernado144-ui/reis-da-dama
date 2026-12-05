@@ -150,7 +150,7 @@ const CREST_IMG = '/src/assets/images/crest_reis_dama_1795994181132.jpg';
 function isPathAdmin(): boolean {
   if (typeof window === 'undefined') return false;
   const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-  return p === '/adm' || p === '/admin';
+  return p === '/adm' || p.startsWith('/adm/') || p === '/admin' || p.startsWith('/admin/');
 }
 
 function getInitialTabFromPath(): TabId {

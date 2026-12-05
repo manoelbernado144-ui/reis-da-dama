@@ -7932,10 +7932,29 @@ async function startServer() {
 
   const distDir = path.resolve(process.cwd(), 'dist');
   const distIndexPath = path.resolve(distDir, 'index.html');
+  const rootIndexPath = path.resolve(process.cwd(), 'index.html');
   const hasDistBuild = fs.existsSync(distIndexPath);
   const isProduction =
     process.env.NODE_ENV === 'production' ||
     (process.env.NODE_ENV !== 'development' && hasDistBuild);
+
+  const isSpaFallbackCandidate = (req: Request): boolean => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+    const reqPath = req.path || '/';
+    if (reqPath === '/api' || reqPath.startsWith('/api/') || reqPath === '/ws' || reqPath.startsWith('/ws/')) {
+      return false;
+    }
+    // Let missing static asset files (.js, .css, .png, .glb, etc.) 404 normally instead of returning HTML
+    if (/\.[a-zA-Z0-9]{1,8}$/.test(reqPath) && !reqPath.endsWith('.html')) {
+      return false;
+    }
+    return true;
+  };
+
+  // Ensure unmatched /api/* routes return JSON 404 instead of falling through to SPA HTML
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Rota da API não encontrada.' });
+  });
 
   const mountStaticDist = () => {
     app.use(
@@ -7948,8 +7967,13 @@ async function startServer() {
         },
       }),
     );
-    app.get('*', (_req: Request, res: Response) => {
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      if (!isSpaFallbackCandidate(req)) {
+        next();
+        return;
+      }
       if (fs.existsSync(distIndexPath)) {
+        res.status(200);
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         res.sendFile(distIndexPath);
       } else {
@@ -7966,6 +7990,27 @@ async function startServer() {
         appType: 'spa',
       });
       app.use(vite.middlewares);
+      // Explicit Express SPA fallback after Vite middlewares (handles direct /adm navigation regardless of Accept headers)
+      app.use(async (req: Request, res: Response, next: NextFunction) => {
+        if (!isSpaFallbackCandidate(req)) {
+          next();
+          return;
+        }
+        try {
+          const template = fs.readFileSync(rootIndexPath, 'utf-8');
+          const html = await vite.transformIndexHtml(req.originalUrl, template);
+          res
+            .status(200)
+            .set({
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-store, no-cache, must-revalidate',
+            })
+            .end(html);
+        } catch (err) {
+          vite.ssrFixStacktrace(err as Error);
+          next(err);
+        }
+      });
     } catch (viteErr) {
       console.warn('Vite middleware indisponível; usando build estático dist/:', viteErr);
       mountStaticDist();
