@@ -45,6 +45,19 @@ import {
   formatUsd,
   parseMoneyInputToCents,
 } from '../lib/format';
+import {
+  type AdminAuthSource,
+  authenticateAdminWithEmailPassword,
+  authenticateAdminWithFirebaseGoogle,
+  fetchDirectAdminCommissionsSummary,
+  fetchDirectAdminOverview,
+  fetchDirectAdminPagamentos,
+  isStaticHostApiMissing,
+  safeReadJson,
+  verifyDirectAdminStepUpPassword,
+} from '../lib/adminDirect';
+import { signOutFirebase } from '../lib/firebase';
+import { supabase } from '../lib/supabase';
 import type {
   AdminBankBrl,
   AdminBankDetails,
@@ -199,9 +212,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   // Dedicated in-memory admin session (never persisted to localStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminEmail, setAdminEmail] = useState<string | null>(null);
+  const [adminAuthSource, setAdminAuthSource] = useState<AdminAuthSource>('api');
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
+  const [googleLoginLoading, setGoogleLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [lockedUntilMs, setLockedUntilMs] = useState<number>(0);
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
@@ -344,6 +359,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const clearAdminSession = useCallback((notice?: string) => {
     setAdminToken(null);
     setAdminEmail(null);
+    setAdminAuthSource('api');
     setOverview(null);
     setRevealedBalances(null);
     setConfirmTask(null);
@@ -361,8 +377,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const handleAdminLogout = useCallback(
     async (notice?: string) => {
       const currentTok = adminToken;
+      const currentSource = adminAuthSource;
       clearAdminSession(notice);
-      if (currentTok) {
+      if (currentSource === 'firebase') {
+        await signOutFirebase();
+      } else if (currentSource === 'supabase') {
+        await supabase.auth.signOut().catch(() => {});
+      } else if (currentTok) {
         try {
           await fetch('/api/admin/auth/logout', {
             method: 'POST',
@@ -373,7 +394,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         }
       }
     },
-    [adminToken, clearAdminSession],
+    [adminToken, adminAuthSource, clearAdminSession],
   );
 
   // 30-minute inactivity expiration (client + server synced)
@@ -386,20 +407,22 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     const recordActivity = () => {
       const now = Date.now();
       lastActivityRef.current = now;
-      if (now - lastPingRef.current >= 120_000) {
+      if (adminAuthSource === 'api' && now - lastPingRef.current >= 120_000) {
         lastPingRef.current = now;
         void fetch('/api/admin/auth/ping', {
           method: 'POST',
           headers: { Authorization: `Bearer ${adminToken}` },
-        }).then((res) => {
-          if (res.status === 401) {
-            clearAdminSession(
-              'Sessão ADM expirada após 30 minutos sem atividade. Faça login novamente.',
-            );
-          }
-        }).catch(() => {
-          // ignore transient network error
-        });
+        })
+          .then((res) => {
+            if (res.status === 401) {
+              clearAdminSession(
+                'Sessão ADM expirada após 30 minutos sem atividade. Faça login novamente.',
+              );
+            }
+          })
+          .catch(() => {
+            // ignore transient network error
+          });
       }
     };
 
@@ -431,7 +454,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       }
       window.clearInterval(timer);
     };
-  }, [adminToken, clearAdminSession, handleAdminLogout]);
+  }, [adminToken, adminAuthSource, clearAdminSession, handleAdminLogout]);
 
   function syncBankForms(bank?: AdminBankDetails) {
     if (!bank) return;
@@ -461,10 +484,25 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       setLoading(true);
       setError(null);
       try {
+        if (adminAuthSource !== 'api') {
+          const direct = await fetchDirectAdminOverview();
+          setOverview(direct.overview);
+          setRevealedBalances(direct.revealedBalances);
+          syncBankForms(direct.overview.adminBank);
+          return;
+        }
         const res = await fetch('/api/admin/overview', {
           headers: { Authorization: `Bearer ${authToken}` },
         });
-        const data = (await res.json()) as AdminOverview & { error?: string; code?: string };
+        const parsed = await safeReadJson<AdminOverview & { error?: string; code?: string }>(res);
+        if (isStaticHostApiMissing(parsed)) {
+          const direct = await fetchDirectAdminOverview();
+          setOverview(direct.overview);
+          setRevealedBalances(direct.revealedBalances);
+          syncBankForms(direct.overview.adminBank);
+          return;
+        }
+        const data = parsed.data || ({} as AdminOverview & { error?: string });
         if (res.status === 401) {
           clearAdminSession(data.error || 'Sessão expirada. Faça login novamente.');
           return;
@@ -476,71 +514,112 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         setOverview(data);
         syncBankForms(data.adminBank);
       } catch {
-        setError('Erro de rede ao consultar o servidor.');
+        try {
+          const direct = await fetchDirectAdminOverview();
+          setOverview(direct.overview);
+          setRevealedBalances(direct.revealedBalances);
+          syncBankForms(direct.overview.adminBank);
+        } catch {
+          setError('Erro de rede ao consultar o servidor.');
+        }
       } finally {
         setLoading(false);
       }
     },
-    [clearAdminSession],
+    [adminAuthSource, clearAdminSession],
   );
 
   const fetchPagamentos = useCallback(
     async (authToken: string) => {
       setPagamentosLoading(true);
       try {
+        if (adminAuthSource !== 'api') {
+          const direct = await fetchDirectAdminPagamentos();
+          setPagamentosData(direct);
+          return;
+        }
         const res = await fetch('/api/admin/pagamentos', {
           headers: { Authorization: `Bearer ${authToken}` },
         });
-        const data = (await res.json()) as PagamentosResponse & { error?: string };
-        if (res.status === 401) {
-          clearAdminSession(data.error || 'Sessão expirada. Faça login novamente.');
+        const parsed = await safeReadJson<PagamentosResponse & { error?: string }>(res);
+        if (isStaticHostApiMissing(parsed)) {
+          const direct = await fetchDirectAdminPagamentos();
+          setPagamentosData(direct);
           return;
         }
-        setPagamentosData(data);
+        const data = parsed.data;
+        if (res.status === 401) {
+          clearAdminSession(data?.error || 'Sessão expirada. Faça login novamente.');
+          return;
+        }
+        if (data) {
+          setPagamentosData(data);
+        }
       } catch {
-        setPagamentosData({
-          ok: false,
-          items: [],
-          totals: {
-            pendingCount: 0,
-            pendingAmountCents: 0,
-            approvedCount: 0,
-            approvedAmountCents: 0,
-            rejectedCount: 0,
-            rejectedAmountCents: 0,
-            totalCount: 0,
-          },
-          error: 'Erro de rede ao consultar a tabela pagamentos.',
-        });
+        try {
+          const direct = await fetchDirectAdminPagamentos();
+          setPagamentosData(direct);
+        } catch {
+          setPagamentosData({
+            ok: false,
+            items: [],
+            totals: {
+              pendingCount: 0,
+              pendingAmountCents: 0,
+              approvedCount: 0,
+              approvedAmountCents: 0,
+              rejectedCount: 0,
+              rejectedAmountCents: 0,
+              totalCount: 0,
+            },
+            error: 'Erro de rede ao consultar a tabela pagamentos.',
+          });
+        }
       } finally {
         setPagamentosLoading(false);
       }
     },
-    [clearAdminSession],
+    [adminAuthSource, clearAdminSession],
   );
 
   const fetchCommissionsSummary = useCallback(
     async (authToken: string) => {
       setCommissionsLoading(true);
       try {
+        if (adminAuthSource !== 'api') {
+          const direct = await fetchDirectAdminCommissionsSummary();
+          setCommissionsSummary(direct);
+          return;
+        }
         const res = await fetch('/api/admin/commissions/summary', {
           headers: { Authorization: `Bearer ${authToken}` },
         });
-        const data = (await res.json()) as AdminCommissionsSummary & { error?: string };
-        if (res.status === 401) {
-          clearAdminSession(data.error || 'Sessão expirada. Faça login novamente.');
+        const parsed = await safeReadJson<AdminCommissionsSummary & { error?: string }>(res);
+        if (isStaticHostApiMissing(parsed)) {
+          const direct = await fetchDirectAdminCommissionsSummary();
+          setCommissionsSummary(direct);
           return;
         }
-        if (res.ok) {
+        const data = parsed.data;
+        if (res.status === 401) {
+          clearAdminSession(data?.error || 'Sessão expirada. Faça login novamente.');
+          return;
+        }
+        if (res.ok && data) {
           setCommissionsSummary(data);
         }
       } catch {
-        // ignore transient network error
+        try {
+          const direct = await fetchDirectAdminCommissionsSummary();
+          setCommissionsSummary(direct);
+        } catch {
+          // ignore transient network error
+        }
       } finally {
         setCommissionsLoading(false);
       }
     },
-    [clearAdminSession],
+    [adminAuthSource, clearAdminSession],
   );
 
   useEffect(() => {
@@ -564,41 +643,53 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
   async function handleAdminLoginSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (loginLoading) return;
+    if (loginLoading || googleLoginLoading) return;
     setLoginError(null);
     setSessionExpiredNotice(null);
     setLoginLoading(true);
     try {
-      const res = await fetch('/api/admin/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: loginEmail.trim(),
-          password: loginPassword,
-        }),
-      });
-      const data = (await res.json()) as {
-        token?: string;
-        email?: string;
-        error?: string;
-        lockedUntil?: number;
-      };
-      if (!res.ok || !data.token) {
-        if (data.lockedUntil) {
-          setLockedUntilMs(data.lockedUntil);
+      const result = await authenticateAdminWithEmailPassword(loginEmail, loginPassword);
+      if (!result.ok || !result.token) {
+        if (result.lockedUntil) {
+          setLockedUntilMs(result.lockedUntil);
         }
-        setLoginError(data.error || 'Email ou senha incorretos');
+        setLoginError(result.error || 'Email ou senha incorretos');
         return;
       }
       setLockedUntilMs(0);
       setLoginPassword('');
-      setAdminToken(data.token);
-      setAdminEmail(data.email || loginEmail.trim().toLowerCase());
+      setAdminAuthSource(result.source || 'api');
+      setAdminToken(result.token);
+      setAdminEmail(result.email || loginEmail.trim().toLowerCase());
       setRevealedBalances(null);
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : 'Falha ao autenticar no painel ADM.');
     } finally {
       setLoginLoading(false);
+    }
+  }
+
+  async function handleAdminGoogleLogin() {
+    if (loginLoading || googleLoginLoading) return;
+    setLoginError(null);
+    setSessionExpiredNotice(null);
+    setGoogleLoginLoading(true);
+    try {
+      const result = await authenticateAdminWithFirebaseGoogle();
+      if (!result.ok || !result.token) {
+        setLoginError(result.error || 'Falha ao autenticar com a conta Google do administrador.');
+        return;
+      }
+      setLockedUntilMs(0);
+      setLoginPassword('');
+      setAdminAuthSource('firebase');
+      setAdminToken(result.token);
+      setAdminEmail(result.email || '');
+      setRevealedBalances(null);
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'Falha ao entrar com Google (Firebase).');
+    } finally {
+      setGoogleLoginLoading(false);
     }
   }
 
@@ -609,6 +700,28 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setConfirmSubmitting(true);
     try {
       if (confirmTask.type === 'reveal_balances') {
+        if (adminAuthSource !== 'api') {
+          const check = await verifyDirectAdminStepUpPassword(
+            adminEmail || '',
+            confirmPassword,
+            adminAuthSource,
+          );
+          if (!check.ok) {
+            setConfirmError(check.error || 'Senha ADM incorreta.');
+            return;
+          }
+          setRevealedBalances({
+            adminWalletBalanceCents: overview?.adminWalletBalanceCents ?? 0,
+            adminWalletUsdBalanceCents: overview?.adminWalletUsdBalanceCents ?? 0,
+            adminTotalEarnedBrlCents: overview?.adminTotalEarnedBrlCents ?? 0,
+            adminTotalEarnedUsdCents: overview?.adminTotalEarnedUsdCents ?? 0,
+            totalBalanceCents: overview?.stats.totalBalanceCents ?? 0,
+            totalDepositsCents: overview?.stats.totalDepositsCents ?? 0,
+          });
+          setConfirmTask(null);
+          setConfirmPassword('');
+          return;
+        }
         const res = await fetch('/api/admin/balances/reveal', {
           method: 'POST',
           headers: {
@@ -617,12 +730,15 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           },
           body: JSON.stringify({ password: confirmPassword }),
         });
-        const data = (await res.json()) as Partial<RevealedBalances> & {
-          ok?: boolean;
-          error?: string;
-          lockedOut?: boolean;
-          lockedUntil?: number;
-        };
+        const parsed = await safeReadJson<
+          Partial<RevealedBalances> & {
+            ok?: boolean;
+            error?: string;
+            lockedOut?: boolean;
+            lockedUntil?: number;
+          }
+        >(res);
+        const data = parsed.data || {};
         if (data.lockedOut) {
           if (data.lockedUntil) setLockedUntilMs(data.lockedUntil);
           clearAdminSession('Muitas tentativas, tente depois');
@@ -1316,17 +1432,34 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
             <button
               type="submit"
-              disabled={loginLoading || isCurrentlyLocked}
+              disabled={loginLoading || googleLoginLoading || isCurrentlyLocked}
               className="min-h-[46px] w-full rounded-lg bg-[#FACC15] px-4 py-2.5 text-sm font-extrabold text-black uppercase transition-colors hover:bg-[#EAB308] disabled:opacity-50"
             >
               {loginLoading ? 'Verificando...' : 'Entrar'}
             </button>
           </form>
 
+          <div className="my-4 flex items-center gap-3">
+            <div className="h-px flex-1 bg-zinc-800" />
+            <span className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
+              ou
+            </span>
+            <div className="h-px flex-1 bg-zinc-800" />
+          </div>
+
+          <button
+            type="button"
+            disabled={loginLoading || googleLoginLoading || isCurrentlyLocked}
+            onClick={() => void handleAdminGoogleLogin()}
+            className="min-h-[44px] w-full rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2.5 text-xs font-bold text-white transition-colors hover:border-[#FACC15]/50 hover:bg-zinc-800 disabled:opacity-50"
+          >
+            {googleLoginLoading ? 'Conectando com Google...' : 'Entrar com Google (Firebase ADM)'}
+          </button>
+
           <button
             type="button"
             onClick={onBackHome}
-            className="mt-4 min-h-[42px] w-full rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-2 text-xs font-semibold text-zinc-400 hover:bg-zinc-900 hover:text-white"
+            className="mt-3 min-h-[42px] w-full rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-2 text-xs font-semibold text-zinc-400 hover:bg-zinc-900 hover:text-white"
           >
             Voltar para o site
           </button>
@@ -1719,6 +1852,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       {adminTab === 'control' && adminToken && (
         <AdminControlDashboard
           adminToken={adminToken}
+          authSource={adminAuthSource}
           onSessionExpired={clearAdminSession}
           onDataChanged={() => {
             void fetchOverview(adminToken);
@@ -1730,6 +1864,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       {adminTab === 'carteira_adm' && adminToken && (
         <AdminCarteiraAdmPanel
           adminToken={adminToken}
+          authSource={adminAuthSource}
           onSessionExpired={clearAdminSession}
         />
       )}

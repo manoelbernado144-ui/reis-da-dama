@@ -13,10 +13,17 @@ import {
 import { useCurrency } from '../lib/currency';
 import { formatBrl, parseMoneyInputToCents } from '../lib/format';
 import { fetchCarteiraAdmFromSupabase, supabase } from '../lib/supabase';
+import {
+  type AdminAuthSource,
+  fetchDirectAdminCarteiraAdm,
+  isStaticHostApiMissing,
+  safeReadJson,
+} from '../lib/adminDirect';
 import type { CarteiraAdmData, CarteiraAdmMovement } from '../types';
 
 interface AdminCarteiraAdmPanelProps {
   adminToken: string;
+  authSource?: AdminAuthSource;
   onSessionExpired: (message?: string) => void;
 }
 
@@ -44,6 +51,7 @@ function statusText(status: CarteiraAdmMovement['status']): { label: string; cls
 
 export const AdminCarteiraAdmPanel: React.FC<AdminCarteiraAdmPanelProps> = ({
   adminToken,
+  authSource = 'api',
   onSessionExpired,
 }) => {
   const { currency, currencySymbol, formatMoney, toDisplayCents, toBrlCents } = useCurrency();
@@ -68,6 +76,16 @@ export const AdminCarteiraAdmPanel: React.FC<AdminCarteiraAdmPanelProps> = ({
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
+        if (authSource !== 'api') {
+          const direct = await fetchDirectAdminCarteiraAdm();
+          setSbCarteiraSaldoCents(direct.saldoCents);
+          setData(direct);
+          if (!destinoDirty) {
+            setDestinoInput(direct.destinoEmail || '');
+          }
+          setError(null);
+          return;
+        }
         const [apiRes, sbSnap] = await Promise.all([
           fetch('/api/admin/carteira-adm', {
             headers: { Authorization: `Bearer ${adminToken}` },
@@ -80,14 +98,25 @@ export const AdminCarteiraAdmPanel: React.FC<AdminCarteiraAdmPanelProps> = ({
           setSbCarteiraSaldoCents(sbSnap.saldoCents);
         }
 
+        const parsed = await safeReadJson<CarteiraAdmData & { error?: string }>(apiRes);
+        if (isStaticHostApiMissing(parsed)) {
+          const direct = await fetchDirectAdminCarteiraAdm();
+          setData(direct);
+          if (!destinoDirty) {
+            setDestinoInput(direct.destinoEmail || '');
+          }
+          setError(null);
+          return;
+        }
+
         if (apiRes.status === 401 || apiRes.status === 403) {
           onSessionExpired('Sessão do ADM expirada. Faça login novamente.');
           return;
         }
-        const json = (await apiRes.json()) as CarteiraAdmData & { error?: string };
-        if (!apiRes.ok || !json.ok) {
+        const json = parsed.data;
+        if (!apiRes.ok || !json || !json.ok) {
           if (!silent && !(sbSnap.ok && sbSnap.saldoCents !== null)) {
-            setError(json.error || 'Erro ao carregar a Carteira ADM.');
+            setError(json?.error || 'Erro ao carregar a Carteira ADM.');
           }
           return;
         }
@@ -104,12 +133,21 @@ export const AdminCarteiraAdmPanel: React.FC<AdminCarteiraAdmPanelProps> = ({
           setDestinoInput(mergedDestino);
         }
       } catch {
-        if (!silent) setError('Falha de conexão ao carregar a Carteira ADM.');
+        try {
+          const direct = await fetchDirectAdminCarteiraAdm();
+          setData(direct);
+          if (!destinoDirty) {
+            setDestinoInput(direct.destinoEmail || '');
+          }
+          setError(null);
+        } catch {
+          if (!silent) setError('Falha de conexão ao carregar a Carteira ADM.');
+        }
       } finally {
         if (!silent) setLoading(false);
       }
     },
-    [adminToken, onSessionExpired, destinoDirty],
+    [adminToken, authSource, onSessionExpired, destinoDirty],
   );
 
   useEffect(() => {

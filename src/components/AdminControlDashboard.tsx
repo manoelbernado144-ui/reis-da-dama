@@ -18,6 +18,13 @@ import {
 import { useCurrency } from '../lib/currency';
 import { formatBrl, parseMoneyInputToCents } from '../lib/format';
 import { fetchCarteiraAdmFromSupabase, supabase } from '../lib/supabase';
+import {
+  type AdminAuthSource,
+  fetchDirectAdminControlDashboard,
+  isStaticHostApiMissing,
+  safeReadJson,
+  saveFirestoreAdminCaixaPixKey,
+} from '../lib/adminDirect';
 import { PlayerAvatar } from './PlayerBadge';
 import type { BadgeTier } from '../types';
 
@@ -93,6 +100,7 @@ export interface AdminControlDashboardData {
 
 interface AdminControlDashboardProps {
   adminToken: string;
+  authSource?: AdminAuthSource;
   onSessionExpired: (message?: string) => void;
   onDataChanged?: () => void;
 }
@@ -131,6 +139,7 @@ function statusBadge(status: AdminUserWithdrawalRow['status']): { label: string;
 
 export const AdminControlDashboard: React.FC<AdminControlDashboardProps> = ({
   adminToken,
+  authSource = 'api',
   onSessionExpired,
   onDataChanged,
 }) => {
@@ -194,6 +203,16 @@ export const AdminControlDashboard: React.FC<AdminControlDashboardProps> = ({
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
+        if (authSource !== 'api') {
+          const direct = await fetchDirectAdminControlDashboard();
+          setSbCarteiraSaldoCents(direct.caixa.saldoTaxasCents);
+          setData(direct);
+          if (!pixKeyDirty) {
+            setPixKeyInput(direct.caixa.pixKey || '');
+          }
+          setError(null);
+          return;
+        }
         const [res, sbSnap] = await Promise.all([
           fetch('/api/admin/dashboard-control', {
             headers: { Authorization: `Bearer ${adminToken}` },
@@ -206,13 +225,24 @@ export const AdminControlDashboard: React.FC<AdminControlDashboardProps> = ({
           setSbCarteiraSaldoCents(sbSnap.saldoCents);
         }
 
+        const parsed = await safeReadJson<AdminControlDashboardData & { error?: string }>(res);
+        if (isStaticHostApiMissing(parsed)) {
+          const direct = await fetchDirectAdminControlDashboard();
+          setData(direct);
+          if (!pixKeyDirty) {
+            setPixKeyInput(direct.caixa.pixKey || '');
+          }
+          setError(null);
+          return;
+        }
+
         if (res.status === 401 || res.status === 403) {
           onSessionExpired('Sessão do ADM expirada. Faça login novamente.');
           return;
         }
-        const json = (await res.json()) as AdminControlDashboardData & { error?: string };
-        if (!res.ok || !json.ok) {
-          if (!silent) setError(json.error || 'Erro ao carregar dados do Painel ADM.');
+        const json = parsed.data;
+        if (!res.ok || !json || !json.ok) {
+          if (!silent) setError(json?.error || 'Erro ao carregar dados do Painel ADM.');
           return;
         }
         setData(json);
@@ -229,12 +259,21 @@ export const AdminControlDashboard: React.FC<AdminControlDashboardProps> = ({
           return next;
         });
       } catch {
-        if (!silent) setError('Falha de conexão ao carregar o Painel ADM.');
+        try {
+          const direct = await fetchDirectAdminControlDashboard();
+          setData(direct);
+          if (!pixKeyDirty) {
+            setPixKeyInput(direct.caixa.pixKey || '');
+          }
+          setError(null);
+        } catch {
+          if (!silent) setError('Falha de conexão ao carregar o Painel ADM.');
+        }
       } finally {
         if (!silent) setLoading(false);
       }
     },
-    [adminToken, onSessionExpired, pixKeyDirty],
+    [adminToken, authSource, onSessionExpired, pixKeyDirty],
   );
 
   // Real-time auto-refresh every 5 seconds + Supabase Realtime on carteira_adm
@@ -268,6 +307,20 @@ export const AdminControlDashboard: React.FC<AdminControlDashboardProps> = ({
     setError(null);
     setFeedback(null);
     try {
+      if (authSource !== 'api') {
+        const fsSave = await saveFirestoreAdminCaixaPixKey(
+          cleaned,
+          data?.caixa.saldoTaxasCents ?? sbCarteiraSaldoCents ?? 0,
+        );
+        if (!fsSave.ok) {
+          setError(fsSave.error || 'Não foi possível salvar a chave Pix.');
+          return;
+        }
+        setPixKeyDirty(false);
+        setFeedback('Chave Pix do caixa ADM salva com sucesso no Firestore.');
+        void fetchControlData(true);
+        return;
+      }
       const res = await fetch('/api/admin/caixa/pix-key', {
         method: 'PUT',
         headers: {
@@ -276,9 +329,24 @@ export const AdminControlDashboard: React.FC<AdminControlDashboardProps> = ({
         },
         body: JSON.stringify({ pixKey: cleaned }),
       });
-      const json = (await res.json()) as { ok?: boolean; pixKey?: string; error?: string };
-      if (!res.ok || !json.ok) {
-        setError(json.error || 'Não foi possível salvar a chave Pix.');
+      const parsed = await safeReadJson<{ ok?: boolean; pixKey?: string; error?: string }>(res);
+      if (isStaticHostApiMissing(parsed)) {
+        const fsSave = await saveFirestoreAdminCaixaPixKey(
+          cleaned,
+          data?.caixa.saldoTaxasCents ?? sbCarteiraSaldoCents ?? 0,
+        );
+        if (!fsSave.ok) {
+          setError(fsSave.error || 'Não foi possível salvar a chave Pix.');
+          return;
+        }
+        setPixKeyDirty(false);
+        setFeedback('Chave Pix do caixa ADM salva com sucesso no Firestore.');
+        void fetchControlData(true);
+        return;
+      }
+      const json = parsed.data;
+      if (!res.ok || !json?.ok) {
+        setError(json?.error || 'Não foi possível salvar a chave Pix.');
         return;
       }
       setPixKeyDirty(false);
