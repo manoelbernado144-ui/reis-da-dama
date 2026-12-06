@@ -3674,6 +3674,81 @@ export async function creditSupabaseSaldoFichas(input: {
   }
 }
 
+export interface SupabaseAdminEarningRecord {
+  id: string;
+  room_id: string;
+  total_pot: number;
+  house_fee_amount: number;
+  winner_payout: number;
+  currency: 'BRL' | 'USD';
+  created_at: string;
+}
+
+export async function fetchSupabaseAdminEarnings(limit = 200): Promise<{
+  ok: boolean;
+  configured: boolean;
+  items: SupabaseAdminEarningRecord[];
+  error?: string;
+}> {
+  const client = getSupabaseServerClient();
+  if (!client) {
+    return {
+      ok: false,
+      configured: false,
+      items: [],
+      error: 'Supabase não configurado no servidor.',
+    };
+  }
+  const safeLimit = Math.min(500, Math.max(1, Math.floor(limit)));
+  try {
+    const { data, error } = await client
+      .from('admin_earnings')
+      .select('id, room_id, total_pot, house_fee_amount, winner_payout, currency, created_at')
+      .order('created_at', { ascending: false })
+      .limit(safeLimit);
+
+    if (error) {
+      return {
+        ok: false,
+        configured: true,
+        items: [],
+        error: error.message || 'Erro ao consultar admin_earnings no Supabase.',
+      };
+    }
+
+    const items: SupabaseAdminEarningRecord[] = (Array.isArray(data) ? data : []).map(
+      (raw, idx) => {
+        const row = raw as Record<string, unknown>;
+        const toMoney = (v: unknown) => {
+          const n = typeof v === 'number' ? v : Number(v);
+          return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0;
+        };
+        return {
+          id: String(row.id || `earning-${idx}`),
+          room_id: String(row.room_id || '—'),
+          total_pot: toMoney(row.total_pot),
+          house_fee_amount: toMoney(row.house_fee_amount),
+          winner_payout: toMoney(row.winner_payout),
+          currency: String(row.currency || '').toUpperCase() === 'USD' ? 'USD' : 'BRL',
+          created_at:
+            typeof row.created_at === 'string' && row.created_at.trim()
+              ? row.created_at
+              : new Date().toISOString(),
+        };
+      },
+    );
+
+    return { ok: true, configured: true, items };
+  } catch (err) {
+    return {
+      ok: false,
+      configured: true,
+      items: [],
+      error: err instanceof Error ? err.message : 'Exceção ao consultar admin_earnings.',
+    };
+  }
+}
+
 
 
 

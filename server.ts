@@ -59,6 +59,7 @@ import {
   fetchAllSupabaseProfiles,
   fetchSupabaseAdminBancos,
   fetchSupabaseAdminCarteiras,
+  fetchSupabaseAdminEarnings,
   fetchSupabaseAdminSaques,
   fetchSupabaseCarteiraAdm,
   fetchSupabaseComissoes,
@@ -6099,6 +6100,12 @@ async function startServer() {
   // Somente leitura: lista pagamentos da tabela `pagamentos` do Supabase (mais recentes primeiro)
   app.get('/api/admin/pagamentos', requireAdminSession, async (_req: AuthedRequest, res: Response) => {
     const result = await fetchSupabasePagamentos();
+    res.json(result);
+  });
+
+  // Somente leitura: lucro da casa (10%) e histórico por partida na tabela `admin_earnings` do Supabase
+  app.get('/api/admin/earnings', requireAdminSession, async (_req: AuthedRequest, res: Response) => {
+    const result = await fetchSupabaseAdminEarnings(200);
     res.json(result);
   });
 

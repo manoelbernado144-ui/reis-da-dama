@@ -4,6 +4,7 @@ import {
   parseRpcBalanceCents,
   registrarComissaoAdm,
 } from './supabase';
+import { recordAdminEarning } from './adminEarnings';
 
 export type F1BetCurrency = 'BRL' | 'USD';
 
@@ -115,6 +116,13 @@ export interface F1PrizeBreakdown {
   winnerPrizeBrl: number;
   winnerPrizeUsd: number;
   houseFeeBrl: number;
+  houseFeeUsd: number;
+}
+
+export interface F1PlayerStakeLike {
+  paid_amount?: number | null;
+  paid_currency?: string | null;
+  paid_brl?: number | null;
 }
 
 export function computeF1PrizeBreakdown(
@@ -122,20 +130,43 @@ export function computeF1PrizeBreakdown(
   roomCurrency: F1BetCurrency,
   playerCount: number,
   brlPerUsd: number,
+  players?: F1PlayerStakeLike[] | null,
 ): F1PrizeBreakdown {
   const rate = sanitizeF1Rate(brlPerUsd);
   const safeCount = Math.max(1, Math.min(8, Math.floor(playerCount)));
   const safeBet = roundMoney2(betAmount);
-  const grossPotRoom = roundMoney2(safeBet * safeCount);
-  const houseFeeRoom = safeCount >= 2 ? roundMoney2(grossPotRoom * F1_HOUSE_FEE_RATE) : 0;
+
+  // Sum the exact collected pot from all players in the room (converted to roomCurrency),
+  // falling back to room betAmount for any player row without persisted paid_* fields.
+  let grossPotRoom = 0;
+  if (Array.isArray(players) && players.length > 0) {
+    for (const p of players.slice(0, 8)) {
+      const pCurr: F1BetCurrency =
+        String(p.paid_currency || '').toUpperCase() === 'USD' ? 'USD' : 'BRL';
+      if (typeof p.paid_amount === 'number' && Number.isFinite(p.paid_amount) && p.paid_amount > 0) {
+        grossPotRoom += convertF1Amount(p.paid_amount, pCurr, roomCurrency, rate);
+      } else if (typeof p.paid_brl === 'number' && Number.isFinite(p.paid_brl) && p.paid_brl > 0) {
+        grossPotRoom += convertF1Amount(p.paid_brl, 'BRL', roomCurrency, rate);
+      } else {
+        grossPotRoom += safeBet;
+      }
+    }
+    grossPotRoom = roundMoney2(grossPotRoom);
+  } else {
+    grossPotRoom = roundMoney2(safeBet * safeCount);
+  }
+
+  // Exact 10% platform house fee & 90% winner payout
+  const houseFeeRoom = grossPotRoom > 0 ? roundMoney2(grossPotRoom * F1_HOUSE_FEE_RATE) : 0;
   const winnerPrizeRoom = roundMoney2(Math.max(0, grossPotRoom - houseFeeRoom));
 
   const winnerPrizeBrl = convertF1Amount(winnerPrizeRoom, roomCurrency, 'BRL', rate);
   const winnerPrizeUsd = convertF1Amount(winnerPrizeRoom, roomCurrency, 'USD', rate);
   const houseFeeBrl = convertF1Amount(houseFeeRoom, roomCurrency, 'BRL', rate);
+  const houseFeeUsd = convertF1Amount(houseFeeRoom, roomCurrency, 'USD', rate);
 
   return {
-    playerCount: safeCount,
+    playerCount: Array.isArray(players) && players.length > 0 ? Math.min(8, players.length) : safeCount,
     roomCurrency,
     exchangeRate: rate,
     grossPotRoom,
@@ -144,6 +175,7 @@ export function computeF1PrizeBreakdown(
     winnerPrizeBrl,
     winnerPrizeUsd,
     houseFeeBrl,
+    houseFeeUsd,
   };
 }
 
@@ -291,19 +323,23 @@ export async function refundF1EntryStakeRpc(params: {
 }
 
 /**
- * Credits the global accumulated race prize to the 1st-place winner's account
- * (converted via the room's exchange rate) and logs the 10% ADM commission.
+ * Credits the 90% accumulated race prize to the 1st-place winner's account
+ * (converted via the room's exchange rate), records the 10% platform fee in
+ * Supabase `admin_earnings`, and logs the commission in `carteira_adm`.
  */
 export async function payoutF1WinnerRpc(params: {
+  roomId: string;
   winnerEmail: string;
   betAmount: number;
   roomCurrency: F1BetCurrency;
   playerCount: number;
   exchangeRate: number;
+  players?: F1PlayerStakeLike[] | null;
 }): Promise<{
   ok: boolean;
   breakdown: F1PrizeBreakdown;
   newBalanceCents: number | null;
+  adminEarningSaved?: boolean;
   error?: string;
 }> {
   const breakdown = computeF1PrizeBreakdown(
@@ -311,10 +347,11 @@ export async function payoutF1WinnerRpc(params: {
     params.roomCurrency,
     params.playerCount,
     params.exchangeRate,
+    params.players,
   );
 
   if (breakdown.winnerPrizeBrl <= 0) {
-    return { ok: true, breakdown, newBalanceCents: null };
+    return { ok: true, breakdown, newBalanceCents: null, adminEarningSaved: false };
   }
 
   try {
@@ -343,7 +380,20 @@ export async function payoutF1WinnerRpc(params: {
       };
     }
 
-    // Register 10% house commission asynchronously
+    // Persist 10% house fee record into `admin_earnings` table (idempotent per room_id)
+    let adminEarningSaved = false;
+    if (breakdown.houseFeeRoom > 0 && params.roomId) {
+      const earningRes = await recordAdminEarning({
+        room_id: params.roomId,
+        total_pot: breakdown.grossPotRoom,
+        house_fee_amount: breakdown.houseFeeRoom,
+        winner_payout: breakdown.winnerPrizeRoom,
+        currency: breakdown.roomCurrency,
+      });
+      adminEarningSaved = earningRes.ok;
+    }
+
+    // Also update legacy `carteira_adm` balance via RPC
     if (breakdown.houseFeeBrl > 0) {
       void registrarComissaoAdm(breakdown.houseFeeBrl);
     }
@@ -352,6 +402,7 @@ export async function payoutF1WinnerRpc(params: {
       ok: true,
       breakdown,
       newBalanceCents: parseRpcBalanceCents(data),
+      adminEarningSaved,
     };
   } catch (err) {
     return {

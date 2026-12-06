@@ -14,6 +14,7 @@ import {
 import { useCurrency } from '../lib/currency';
 import { formatBrl, parseMoneyInputToCents } from '../lib/format';
 import { fetchCarteiraAdmFromSupabase, supabase } from '../lib/supabase';
+import { AdminHouseEarningsCard } from './AdminHouseEarningsCard';
 
 export interface AdminCommissionRecord {
   id: string;
@@ -1114,6 +1115,12 @@ export const AdminCommissionsPanel: React.FC<AdminCommissionsPanelProps> = ({
 
       {/* CARD: MEU SALDO DE COMISSÕES + BOTÃO SACAR */}
       {balanceCardSection}
+
+      {/* CARD: LUCRO TOTAL DA CASA (10%) + HISTÓRICO POR PARTIDA (admin_earnings) */}
+      <AdminHouseEarningsCard
+        adminToken={adminToken}
+        onSessionExpired={onSessionExpired}
+      />
 
       {/* RELATÓRIO DE USUÁRIOS (COMISSÕES 10% / 90%) */}
       <div className="rounded-xl border border-zinc-800 bg-[#0D0D0F] p-5">

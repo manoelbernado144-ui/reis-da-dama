@@ -26,6 +26,7 @@ import {
   saveFirestoreAdminCaixaPixKey,
 } from '../lib/adminDirect';
 import { PlayerAvatar } from './PlayerBadge';
+import { AdminHouseEarningsCard } from './AdminHouseEarningsCard';
 import type { BadgeTier } from '../types';
 
 export interface AdminUserWithdrawalRow {
@@ -570,6 +571,13 @@ export const AdminControlDashboard: React.FC<AdminControlDashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 1B. LUCRO TOTAL DA CASA (10%) + HISTÓRICO POR PARTIDA (`admin_earnings`) */}
+      <AdminHouseEarningsCard
+        adminToken={adminToken}
+        authSource={authSource}
+        onSessionExpired={onSessionExpired}
+      />
 
       {/* 2. CAIXA ADM (`admin/caixa`) — Chave Pix + Botão Sacar Automático (`sacarTaxasADM`) */}
       <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5">

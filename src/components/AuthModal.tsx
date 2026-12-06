@@ -81,8 +81,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         });
 
         if (error) {
-          console.error('[Supabase Auth] signInWithPassword error:', error);
-          setError(error.message || formatSupabaseAuthError(error));
+          setError(formatSupabaseAuthError(error));
           return;
         }
 
@@ -119,8 +118,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       });
 
       if (error) {
-        console.error('[Supabase Auth] signUp error:', error);
-        setError(error.message || formatSupabaseAuthError(error));
+        setError(formatSupabaseAuthError(error));
         return;
       }
 
@@ -150,8 +148,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       });
       onClose();
     } catch (err) {
-      console.error('[Supabase Auth] Unexpected error:', err);
-      setError(err instanceof Error ? err.message : formatSupabaseAuthError(err));
+      setError(formatSupabaseAuthError(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleResetPassword() {
+    setError(null);
+    setInfoMessage(null);
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setError('Digite seu e-mail acima para receber o link de redefinição de senha.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
+        redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+      });
+      if (resetErr) {
+        setError(formatSupabaseAuthError(resetErr));
+        return;
+      }
+      setInfoMessage(
+        'Se este e-mail estiver cadastrado, enviamos um link de redefinição de senha. Verifique sua caixa de entrada e spam.',
+      );
+    } catch (err) {
+      setError(formatSupabaseAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -292,9 +316,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-zinc-300" htmlFor="auth-password">
-            {t('auth.passwordLabel')}
-          </label>
+          <div className="flex items-center justify-between">
+            <label className="block text-xs font-medium text-zinc-300" htmlFor="auth-password">
+              {t('auth.passwordLabel')}
+            </label>
+            {mode === 'login' && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void handleResetPassword()}
+                className="text-[11px] font-semibold text-[#FACC15] hover:underline disabled:opacity-50"
+              >
+                Esqueci minha senha
+              </button>
+            )}
+          </div>
           <input
             id="auth-password"
             type="password"

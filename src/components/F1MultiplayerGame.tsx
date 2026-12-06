@@ -361,10 +361,8 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
         setRaceStartAtMs((prev) => prev ?? Date.now() + 5600);
       } else if (latestRoom.status === 'finished') {
         engineRef.current?.stopRace();
-        const gridCount = Math.max(
-          1,
-          (raceGridPlayersRef.current || latestPlayers).length,
-        );
+        const gridPlayers = raceGridPlayersRef.current || latestPlayers;
+        const gridCount = Math.max(1, gridPlayers.length);
         setPodiumPrize((prev) =>
           prev ??
           computeF1PrizeBreakdown(
@@ -372,6 +370,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
             latestRoom.bet_currency,
             gridCount,
             latestRoom.exchange_rate,
+            gridPlayers,
           ),
         );
         setPodiumStandings((prev) =>
@@ -432,10 +431,8 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
             setRaceStartAtMs((prev) => prev ?? Date.now() + 5600);
           } else if (updated.status === 'finished') {
             engineRef.current?.stopRace();
-            const gridCount = Math.max(
-              1,
-              (raceGridPlayersRef.current || roomPlayersRef.current).length,
-            );
+            const gridPlayers = raceGridPlayersRef.current || roomPlayersRef.current;
+            const gridCount = Math.max(1, gridPlayers.length);
             setPodiumPrize((prev) =>
               prev ??
               computeF1PrizeBreakdown(
@@ -443,6 +440,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                 updated.bet_currency,
                 gridCount,
                 updated.exchange_rate,
+                gridPlayers,
               ),
             );
             setPodiumStandings((prev) =>
@@ -639,15 +637,14 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
             });
 
             if (claimedWin) {
-              const gridCount = Math.max(
-                1,
-                (raceGridPlayersRef.current || roomPlayersRef.current).length,
-              );
+              const gridPlayers = raceGridPlayersRef.current || roomPlayersRef.current;
+              const gridCount = Math.max(1, gridPlayers.length);
               const breakdown = computeF1PrizeBreakdown(
                 currRoom.bet_amount,
                 currRoom.bet_currency,
                 gridCount,
                 currRoom.exchange_rate,
+                gridPlayers,
               );
               const finalStandings = buildStandingsFromLatest(currUser.id, finishTimeMs);
 
@@ -673,15 +670,18 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                 });
               }
 
-              // Credit global accumulated prize converted to winner's account currency (idempotent per room)
+              // Credit 90% global accumulated prize converted to winner's account currency
+              // and record 10% platform fee in Supabase `admin_earnings` (idempotent per room)
               if (currUser.email && !rewardedRoomIdsRef.current.has(currRoom.id)) {
                 rewardedRoomIdsRef.current.add(currRoom.id);
                 const payout = await payoutF1WinnerRpc({
+                  roomId: currRoom.id,
                   winnerEmail: currUser.email,
                   betAmount: currRoom.bet_amount,
                   roomCurrency: currRoom.bet_currency,
                   playerCount: gridCount,
                   exchangeRate: currRoom.exchange_rate,
+                  players: gridPlayers,
                 });
 
                 if (payout.ok) {
@@ -1519,8 +1519,22 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                       {formatF1Usd(resolvedPrize.winnerPrizeUsd)}
                     </span>
                   </div>
+                  <div className="mt-1 text-[11px] text-zinc-300">
+                    Pote Total:{' '}
+                    <span className="font-mono font-bold text-white">
+                      {formatF1Currency(resolvedPrize.grossPotRoom, resolvedPrize.roomCurrency)}
+                    </span>{' '}
+                    · Taxa da Casa (10%):{' '}
+                    <span className="font-mono font-bold text-[#FACC15]">
+                      {formatF1Currency(resolvedPrize.houseFeeRoom, resolvedPrize.roomCurrency)}
+                    </span>{' '}
+                    · Vencedor (90%):{' '}
+                    <span className="font-mono font-bold text-emerald-300">
+                      {formatF1Currency(resolvedPrize.winnerPrizeRoom, resolvedPrize.roomCurrency)}
+                    </span>
+                  </div>
                   <div className="mt-0.5 text-[11px] text-zinc-400">
-                    Conversão automática (1 USD = R$ {resolvedPrize.exchangeRate.toFixed(2).replace('.', ',')}) · Taxa ADM 10%
+                    Conversão automática (1 USD = R$ {resolvedPrize.exchangeRate.toFixed(2).replace('.', ',')})
                   </div>
                   {iWon && payoutCreditedMsg && (
                     <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/20 px-3 py-1 text-xs font-bold text-emerald-200">

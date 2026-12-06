@@ -41,31 +41,49 @@ export const supabase: SupabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON
 });
 
 export function formatSupabaseAuthError(err: unknown): string {
-  if (!err) return 'Erro desconhecido no Supabase Auth.';
-  if (typeof err === 'string') return err;
+  if (!err) return 'Erro desconhecido na autenticação.';
+  const rawMsg =
+    typeof err === 'string'
+      ? err.trim()
+      : typeof err === 'object'
+        ? (typeof (err as { message?: unknown }).message === 'string' &&
+            (err as { message: string }).message.trim()) ||
+          (typeof (err as { error_description?: unknown }).error_description === 'string' &&
+            (err as { error_description: string }).error_description.trim()) ||
+          ''
+        : String(err);
+
+  const lower = rawMsg.toLowerCase();
+  if (lower.includes('invalid login credentials') || lower.includes('invalid_credentials')) {
+    return 'E-mail ou senha incorretos. Verifique seus dados ou clique em Criar Conta caso ainda não tenha cadastro.';
+  }
+  if (lower.includes('email not confirmed')) {
+    return 'Seu e-mail ainda não foi confirmado. Verifique sua caixa de entrada (ou spam) para confirmar o cadastro.';
+  }
+  if (lower.includes('user already registered') || lower.includes('already been registered')) {
+    return 'Este e-mail já está cadastrado. Faça login ou clique em "Esqueci minha senha".';
+  }
+  if (lower.includes('password should be at least') || lower.includes('weak_password')) {
+    return 'A senha deve ter pelo menos 6 caracteres.';
+  }
+  if (lower.includes('rate limit') || lower.includes('too many requests')) {
+    return 'Muitas tentativas em sequência. Aguarde alguns instantes e tente novamente.';
+  }
+  if (lower.includes('unable to validate email') || lower.includes('invalid format')) {
+    return 'Informe um endereço de e-mail válido.';
+  }
+
+  if (rawMsg) return rawMsg;
   if (typeof err === 'object') {
-    const rec = err as {
-      message?: unknown;
-      error_description?: unknown;
-      code?: unknown;
-      status?: unknown;
-      name?: unknown;
-    };
-    const msg =
-      (typeof rec.message === 'string' && rec.message.trim()) ||
-      (typeof rec.error_description === 'string' && rec.error_description.trim()) ||
-      '';
-    const parts: string[] = [];
-    if (typeof rec.status === 'number' && rec.status > 0) parts.push(`HTTP ${rec.status}`);
-    if (typeof rec.code === 'string' && rec.code.trim()) parts.push(rec.code.trim());
-    if (msg) {
-      return parts.length > 0 ? `${msg} (${parts.join(' · ')})` : msg;
-    }
+    const rec = err as { name?: unknown; code?: unknown };
     if (typeof rec.name === 'string' && rec.name.trim()) {
-      return parts.length > 0 ? `${rec.name.trim()} (${parts.join(' · ')})` : rec.name.trim();
+      return rec.name.trim();
+    }
+    if (typeof rec.code === 'string' && rec.code.trim()) {
+      return `Erro de autenticação (${rec.code.trim()}).`;
     }
   }
-  return String(err);
+  return 'Não foi possível concluir a autenticação. Tente novamente.';
 }
 
 function readNum(raw: unknown): number {
