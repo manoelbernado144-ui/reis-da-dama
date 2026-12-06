@@ -28,7 +28,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     messages,
     onlineCount,
     typingUsers,
-    wsConnected,
+    chatConnected,
+    chatLoading,
+    refreshChatMessages,
     sendChatMessage,
     sendTyping,
     sendRoomInvite,
@@ -43,6 +45,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const typingStopTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    void refreshChatMessages();
+  }, [refreshChatMessages]);
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -189,8 +195,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
       <div className="mt-3 flex-1 space-y-3 overflow-y-auto rounded-xl border border-zinc-800 bg-[#0D0D0F] p-3.5 sm:p-4">
         {messages.length === 0 ? (
           <div className="flex h-full min-h-[260px] flex-col items-center justify-center px-4 text-center">
-            <p className="text-sm font-bold text-white">{t('chat.emptyTitle')}</p>
-            <p className="mt-1 max-w-md text-xs text-zinc-400">{t('chat.emptyDesc')}</p>
+            <p className="text-sm font-bold text-white">
+              {chatLoading ? 'Carregando mensagens...' : t('chat.emptyTitle')}
+            </p>
+            {!chatLoading && (
+              <p className="mt-1 max-w-md text-xs text-zinc-400">{t('chat.emptyDesc')}</p>
+            )}
           </div>
         ) : (
           messages.map((m) => {
@@ -370,7 +380,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           )}
         </div>
         <span className="text-[11px] text-zinc-500">
-          {wsConnected ? t('chat.connected') : t('chat.reconnecting')}
+          {chatConnected ? t('chat.connected') : t('chat.reconnecting')}
         </span>
       </div>
 

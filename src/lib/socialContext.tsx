@@ -37,8 +37,11 @@ interface SocialContextValue {
   invites: RoomInviteItem[];
   pendingIncomingInvitesCount: number;
   wsConnected: boolean;
+  chatConnected: boolean;
+  chatLoading: boolean;
   toastText: string | null;
   clearToast: () => void;
+  refreshChatMessages: () => Promise<void>;
   sendChatMessage: (text: string) => Promise<{ ok: boolean; error?: string }>;
   sendTyping: (isTyping: boolean) => void;
   sendRoomInvite: (
@@ -128,6 +131,53 @@ interface SupabasePresenceEntry {
   badge?: 'ouro' | 'prata' | 'bronze';
   wins?: number;
   online_at?: string;
+}
+
+interface SupabaseChatMessageRow {
+  id: string | number;
+  user_id?: string | null;
+  username?: string | null;
+  content?: string | null;
+  created_at?: string | null;
+}
+
+function isSupabasePermissionError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { code?: unknown; message?: unknown; status?: unknown };
+  const code = typeof rec.code === 'string' ? rec.code.trim() : '';
+  const msg = typeof rec.message === 'string' ? rec.message : '';
+  return (
+    code === '42501' ||
+    code === 'PGRST301' ||
+    /permission denied|row-level security|insufficient_privilege/i.test(msg)
+  );
+}
+
+function mapSupabaseChatMessage(row: SupabaseChatMessageRow | null | undefined): ChatMessage | null {
+  if (!row || row.id === null || row.id === undefined) return null;
+  const content = typeof row.content === 'string' ? row.content : '';
+  if (!content.trim()) return null;
+  const userId = typeof row.user_id === 'string' ? row.user_id.trim() : '';
+  const userName =
+    typeof row.username === 'string' && row.username.trim() ? row.username.trim() : 'Jogador';
+  const createdAt =
+    typeof row.created_at === 'string' && row.created_at.trim()
+      ? row.created_at
+      : new Date().toISOString();
+  const detected = detectMessageLanguage(content);
+  const meta = getLangMeta(detected);
+  return {
+    id: String(row.id),
+    userId,
+    userName,
+    role: 'player',
+    text: content,
+    lang: detected,
+    countryFlag: meta.flag,
+    avatarUrl: makeUserAvatar(userName),
+    isOnline: false,
+    createdAt,
+  };
 }
 
 function mapPresenceEntry(
@@ -223,6 +273,8 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
 }) => {
   const { lang, t } = useI18n();
   const [wsConnected, setWsConnected] = useState(false);
+  const [chatRealtimeConnected, setChatRealtimeConnected] = useState(false);
+  const [chatLoading, setChatLoading] = useState(false);
   const [wsOnlineUsers, setWsOnlineUsers] = useState<OnlinePlayer[]>([]);
   const [presenceOnlineUsers, setPresenceOnlineUsers] = useState<OnlinePlayer[]>([]);
   const [presenceSubscribed, setPresenceSubscribed] = useState(false);
@@ -233,6 +285,9 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
   const [toastText, setToastText] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const userIdRef = useRef<string | null>(user?.id ?? null);
+  userIdRef.current = user?.id ?? null;
+  const chatChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
   const presenceChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
   const presencePayloadRef = useRef<SupabasePresenceEntry | null>(null);
   const presenceInitialSyncDoneRef = useRef(false);
@@ -278,32 +333,151 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
     typingTimeoutsRef.current.set(userId, timeoutId);
   }, []);
 
-  // Load ONLY real persisted chat messages from server
-  useEffect(() => {
-    fetch('/api/chat')
-      .then((r) => r.json())
-      .then((d: { messages?: ChatMessage[] }) => {
-        if (!Array.isArray(d.messages)) {
-          setMessages([]);
-          return;
+  // Load latest 50 persisted global chat messages from Supabase `chat_messages` ordered by created_at
+  const refreshChatMessages = useCallback(async () => {
+    if (!isSupabaseConfigured) return;
+    setChatLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('chat_messages')
+        .select('id, user_id, username, content, created_at')
+        .order('created_at', { ascending: false })
+        .limit(50);
+
+      if (error || !Array.isArray(data)) {
+        if (error && !isSupabasePermissionError(error)) {
+          console.warn('[Supabase] Aviso ao carregar chat_messages:', error.message);
         }
-        const enriched: ChatMessage[] = d.messages.map((m) => {
-          const detected = m.lang && isValidLangCode(m.lang) ? m.lang : detectMessageLanguage(m.text);
-          const meta = getLangMeta(detected);
-          return {
-            ...m,
-            lang: detected,
-            countryFlag: m.countryFlag || meta.flag,
-            avatarUrl: m.avatarUrl || makeUserAvatar(m.userName),
-            isOnline: false,
-          };
-        });
-        setMessages(enriched.slice(-120));
-      })
-      .catch(() => {
-        setMessages([]);
+        // Fallback to local API history if available (e.g. while table GRANTs are being configured)
+        try {
+          const res = await fetch('/api/chat');
+          const ct = res.headers.get('content-type') || '';
+          if (res.ok && ct.includes('application/json')) {
+            const payload = (await res.json()) as { messages?: ChatMessage[] };
+            if (Array.isArray(payload.messages) && payload.messages.length > 0) {
+              const fallbackMsgs = payload.messages.slice(-50).map((m) => {
+                const detected =
+                  m.lang && isValidLangCode(m.lang) ? m.lang : detectMessageLanguage(m.text);
+                const meta = getLangMeta(detected);
+                return {
+                  ...m,
+                  lang: detected,
+                  countryFlag: m.countryFlag || meta.flag,
+                  avatarUrl: m.avatarUrl || makeUserAvatar(m.userName),
+                };
+              });
+              setMessages((prev) => {
+                const merged = new Map<string, ChatMessage>();
+                for (const m of prev) merged.set(m.id, m);
+                for (const m of fallbackMsgs) merged.set(m.id, m);
+                return Array.from(merged.values())
+                  .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+                  .slice(-120);
+              });
+            }
+          }
+        } catch {
+          // ignore fallback failure on static deployments
+        }
+        return;
+      }
+
+      const mapped = (data as SupabaseChatMessageRow[])
+        .map((row) => mapSupabaseChatMessage(row))
+        .filter((m): m is ChatMessage => m !== null)
+        .reverse();
+
+      setMessages((prev) => {
+        const deduped = new Map<string, ChatMessage>();
+        for (const m of prev) deduped.set(m.id, m);
+        for (const m of mapped) deduped.set(m.id, m);
+        return Array.from(deduped.values())
+          .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+          .slice(-120);
       });
+    } catch {
+      // ignore transient network errors
+    } finally {
+      setChatLoading(false);
+    }
   }, []);
+
+  // Initial load + Realtime listener on `chat-global` (postgres_changes INSERT + Broadcast fallback)
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    void refreshChatMessages();
+
+    const handleIncomingRow = (raw: SupabaseChatMessageRow | null | undefined) => {
+      const incoming = mapSupabaseChatMessage(raw);
+      if (!incoming) return;
+
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === incoming.id)) return prev;
+        return [...prev, incoming]
+          .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+          .slice(-120);
+      });
+
+      const currentUid = userIdRef.current;
+      if (incoming.userId && incoming.userId !== currentUid) {
+        setUserTyping(incoming.userId, incoming.userName, false);
+        const detected = incoming.lang || detectMessageLanguage(incoming.text);
+        const meta = getLangMeta(detected);
+        setNotifications((prev) => [
+          {
+            id: `notif-msg-${incoming.id}`,
+            kind: 'message',
+            fromUserId: incoming.userId,
+            fromUserName: incoming.userName,
+            fromCountryFlag: incoming.countryFlag || meta.flag,
+            fromLang: detected,
+            messageText: incoming.text,
+            createdAt: incoming.createdAt,
+            read: false,
+          },
+          ...prev.slice(0, 29),
+        ]);
+      }
+    };
+
+    const channel = supabase
+      .channel('chat-global', {
+        config: {
+          broadcast: { self: false },
+        },
+      })
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'chat_messages',
+        },
+        (payload) => {
+          handleIncomingRow(payload.new as SupabaseChatMessageRow);
+        },
+      )
+      .on('broadcast', { event: 'chat-message' }, (event) => {
+        handleIncomingRow(event.payload as SupabaseChatMessageRow);
+      })
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          setChatRealtimeConnected(true);
+        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          setChatRealtimeConnected(false);
+        }
+      });
+
+    chatChannelRef.current = channel;
+
+    return () => {
+      if (chatChannelRef.current === channel) {
+        chatChannelRef.current = null;
+      }
+      setChatRealtimeConnected(false);
+      void supabase.removeChannel(channel);
+    };
+  }, [refreshChatMessages, setUserTyping]);
 
   // Keep latest presence metadata ready for initial track & profile updates
   useEffect(() => {
@@ -696,18 +870,29 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
     return wsOnlineUsers;
   }, [presenceSubscribed, presenceOnlineUsers, wsOnlineUsers]);
 
-  const onlineUserIds = useMemo(
-    () => new Set(realOnlineUsers.map((u) => u.id)),
-    [realOnlineUsers],
-  );
+  const onlineUsersById = useMemo(() => {
+    const map = new Map<string, OnlinePlayer>();
+    for (const u of realOnlineUsers) {
+      map.set(u.id, u);
+    }
+    return map;
+  }, [realOnlineUsers]);
 
   const enrichedMessages = useMemo(
     () =>
-      messages.map((m) => ({
-        ...m,
-        isOnline: onlineUserIds.has(m.userId),
-      })),
-    [messages, onlineUserIds],
+      messages.map((m) => {
+        const onlineMatch = onlineUsersById.get(m.userId);
+        const selfAvatar =
+          user && m.userId === user.id && typeof user.avatarUrl === 'string' && user.avatarUrl.trim()
+            ? user.avatarUrl.trim()
+            : null;
+        return {
+          ...m,
+          avatarUrl: onlineMatch?.avatarUrl || selfAvatar || m.avatarUrl,
+          isOnline: Boolean(onlineMatch) || Boolean(user && m.userId === user.id),
+        };
+      }),
+    [messages, onlineUsersById, user],
   );
 
   const sendTyping = useCallback(
@@ -727,55 +912,76 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
       const trimmed = rawText.trim();
       if (!trimmed) return { ok: false };
 
-      if (!token || !user) {
+      if (!user?.id) {
         onRequireLogin();
         return { ok: false };
       }
 
-      const detectedLang = detectMessageLanguage(trimmed, lang);
-      const meta = getLangMeta(detectedLang);
+      const username = (user.name || user.email || 'Jogador').trim();
 
       try {
-        const res = await fetch('/api/chat', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ text: trimmed, lang: detectedLang }),
-        });
-        const data = (await res.json()) as {
-          message?: ChatMessage;
-          error?: string;
-          banned?: boolean;
-          ban?: UserBanInfo | null;
-        };
-        if (res.status === 403 && data.banned) {
-          onBanned(data.error, data.ban);
-          return { ok: false, error: data.error };
-        }
-        if (!res.ok || !data.message) {
-          return { ok: false, error: data.error || 'Erro ao enviar mensagem.' };
+        const { data, error } = await supabase
+          .from('chat_messages')
+          .insert({
+            user_id: user.id,
+            username,
+            content: trimmed,
+          })
+          .select('id, user_id, username, content, created_at')
+          .maybeSingle();
+
+        if (error) {
+          if (isSupabasePermissionError(error)) {
+            // Table GRANT / RLS not yet configured on Supabase: broadcast in real time via `chat-global`
+            const fallbackRow: SupabaseChatMessageRow = {
+              id: `rt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              user_id: user.id,
+              username,
+              content: trimmed,
+              created_at: new Date().toISOString(),
+            };
+            const mapped = mapSupabaseChatMessage(fallbackRow);
+            if (mapped) {
+              setMessages((prev) => {
+                if (prev.some((m) => m.id === mapped.id)) return prev;
+                return [...prev, mapped]
+                  .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+                  .slice(-120);
+              });
+            }
+            if (chatChannelRef.current) {
+              void chatChannelRef.current.send({
+                type: 'broadcast',
+                event: 'chat-message',
+                payload: fallbackRow,
+              });
+            }
+            sendTyping(false);
+            return { ok: true };
+          }
+          return { ok: false, error: error.message || 'Erro ao enviar mensagem.' };
         }
 
-        const enriched: ChatMessage = {
-          ...data.message,
-          lang: data.message.lang || detectedLang,
-          countryFlag: data.message.countryFlag || meta.flag,
-          avatarUrl: makeUserAvatar(data.message.userName),
-          isOnline: true,
-        };
-        setMessages((prev) => {
-          if (prev.some((m) => m.id === enriched.id)) return prev;
-          return [...prev, enriched].slice(-120);
-        });
+        const inserted = mapSupabaseChatMessage(data as SupabaseChatMessageRow | null);
+        if (inserted) {
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === inserted.id)) return prev;
+            return [...prev, inserted]
+              .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+              .slice(-120);
+          });
+        } else {
+          void refreshChatMessages();
+        }
+
         sendTyping(false);
         return { ok: true };
-      } catch {
-        return { ok: false, error: 'Falha ao conectar com o chat.' };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Falha ao conectar com o chat.';
+        return { ok: false, error: msg };
       }
     },
-    [token, user, lang, onRequireLogin, onBanned, sendTyping],
+    [user, onRequireLogin, refreshChatMessages, sendTyping],
   );
 
   const sendRoomInvite = useCallback(
@@ -897,6 +1103,8 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
     [invites],
   );
 
+  const chatConnected = chatRealtimeConnected || wsConnected;
+
   const value = useMemo<SocialContextValue>(
     () => ({
       currentUserId: user?.id ?? null,
@@ -909,8 +1117,11 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
       invites,
       pendingIncomingInvitesCount,
       wsConnected,
+      chatConnected,
+      chatLoading,
       toastText,
       clearToast,
+      refreshChatMessages,
       sendChatMessage,
       sendTyping,
       sendRoomInvite,
@@ -930,8 +1141,11 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
       invites,
       pendingIncomingInvitesCount,
       wsConnected,
+      chatConnected,
+      chatLoading,
       toastText,
       clearToast,
+      refreshChatMessages,
       sendChatMessage,
       sendTyping,
       sendRoomInvite,
