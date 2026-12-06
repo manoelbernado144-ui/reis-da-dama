@@ -136,6 +136,7 @@ function clearStoredPlayerSession(): void {
 }
 
 const HERO_IMG = '/src/assets/images/hero_stadium_night_1795994181846.jpg';
+const BANNER_DAMA_XADREZ_IMG = '/src/assets/images/banner_dama_xadrez_rei_1796518533705.jpg';
 const MODE_DAMA_IMG = '/src/assets/images/mode_dama_board_1795996056314.jpg';
 const MODE_VELHA_IMG = '/src/assets/images/mode_velha_board_1796054739530.jpg';
 const MODE_XADREZ_IMG = '/src/assets/images/mode_xadrez_board_1796054740009.jpg';
@@ -331,13 +332,13 @@ const AppShell: React.FC<AppShellProps> = ({
     cta: string;
   }> = [
     {
-      key: 'velha',
-      imgKey: 'm5',
-      imgSrc: MODE_VELHA_IMG,
-      badge: t('games.velha.badge', { minStake: minStakeLabel }),
-      title: t('games.velha.title'),
-      desc: t('games.velha.desc'),
-      cta: t('games.velha.cta'),
+      key: 'dama',
+      imgKey: 'm3',
+      imgSrc: MODE_DAMA_IMG,
+      badge: t('games.dama.badge', { minStake: minStakeLabel }),
+      title: t('games.dama.title'),
+      desc: t('games.dama.desc'),
+      cta: t('games.dama.cta'),
     },
     {
       key: 'xadrez',
@@ -349,13 +350,13 @@ const AppShell: React.FC<AppShellProps> = ({
       cta: t('games.xadrez.cta'),
     },
     {
-      key: 'dama',
-      imgKey: 'm3',
-      imgSrc: MODE_DAMA_IMG,
-      badge: t('games.dama.badge', { minStake: minStakeLabel }),
-      title: t('games.dama.title'),
-      desc: t('games.dama.desc'),
-      cta: t('games.dama.cta'),
+      key: 'velha',
+      imgKey: 'm5',
+      imgSrc: MODE_VELHA_IMG,
+      badge: t('games.velha.badge', { minStake: minStakeLabel }),
+      title: t('games.velha.title'),
+      desc: t('games.velha.desc'),
+      cta: t('games.velha.cta'),
     },
     {
       key: 'corrida',
@@ -740,7 +741,61 @@ const AppShell: React.FC<AppShellProps> = ({
             {/* Online Players List on Início screen */}
             <OnlinePlayersBar />
 
-            {/* 3 Games Showcase */}
+            {/* Featured Dama & Xadrez Visual Banner */}
+            <section className="mx-auto max-w-7xl px-4 pt-6 sm:px-6">
+              <div className="relative overflow-hidden rounded-xl border border-[#FACC15]/30 bg-[#0a0a0a] shadow-2xl">
+                <div className="relative aspect-[16/9] w-full max-h-[420px] bg-[#121212] sm:aspect-[21/9]">
+                  {!failedImages.damaXadrezBanner ? (
+                    <img
+                      src={BANNER_DAMA_XADREZ_IMG}
+                      alt="Tabuleiro 3D de Dama e Xadrez com Rei dourado em destaque"
+                      referrerPolicy="no-referrer"
+                      onError={() => markImageFailed('damaXadrezBanner')}
+                      className="h-full w-full object-cover object-center"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#0a0a0a] via-[#121212] to-[#1c1608] text-[#FACC15]">
+                      <Trophy className="h-14 w-14 opacity-90" />
+                      <span className="font-display mt-2 text-2xl font-extrabold tracking-wide uppercase">
+                        Dama &amp; Xadrez
+                      </span>
+                    </div>
+                  )}
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0a0a0a]/90 via-[#0a0a0a]/25 to-transparent" />
+                  <div className="pointer-events-none absolute inset-0 ring-1 ring-inset ring-[#FACC15]/15" />
+
+                  <div className="absolute inset-x-0 bottom-0 flex flex-wrap items-end justify-between gap-3 p-4 pr-16 sm:p-6 sm:pr-20">
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-[#FACC15]">
+                        Arena Oficial · Dama &amp; Xadrez
+                      </p>
+                      <h2 className="font-display mt-0.5 text-2xl leading-tight font-extrabold tracking-wide text-white uppercase sm:text-3xl">
+                        Reis do Tabuleiro
+                      </h2>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openGameMode('dama')}
+                        className="min-h-[40px] shrink-0 rounded-lg bg-[#FACC15] px-4 py-2 text-xs font-extrabold tracking-wide text-black whitespace-nowrap uppercase transition-colors hover:bg-[#EAB308]"
+                      >
+                        Jogar Dama
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openGameMode('xadrez')}
+                        className="min-h-[40px] shrink-0 rounded-lg border border-[#FACC15]/50 bg-[#121212]/85 px-4 py-2 text-xs font-extrabold tracking-wide text-[#FACC15] whitespace-nowrap uppercase transition-colors hover:border-[#FACC15] hover:bg-[#1a1a1d]"
+                      >
+                        Jogar Xadrez
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Games Showcase */}
             <section className="mx-auto max-w-7xl px-4 py-12 sm:px-6">
               <div>
                 <h2 className="font-display text-3xl font-extrabold tracking-wide text-white uppercase sm:text-4xl">
