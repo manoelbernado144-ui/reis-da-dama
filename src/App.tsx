@@ -19,6 +19,7 @@ import { CorridaGame } from './components/CorridaGame';
 import { DamaGame } from './components/DamaGame';
 import { DominoGame } from './components/DominoGame';
 import { DownhillGame } from './components/DownhillGame';
+import { F1MultiplayerGame } from './components/F1MultiplayerGame';
 import {
   HeaderBellGlobeControls,
   type HeaderAlertItem,
@@ -1006,33 +1007,15 @@ const AppShell: React.FC<AppShellProps> = ({
             )}
 
             {playMode === 'f1' && (
-              <CorridaGame
-                key="corrida-f1"
-                mode="f1"
-                autoStartSolo
-                onArenaActiveChange={setIsRacingFullscreen}
-                token={token}
+              <F1MultiplayerGame
+                key="f1-multiplayer"
                 user={user}
+                onArenaActiveChange={setIsRacingFullscreen}
                 onBack={() => {
                   setPendingRoomAction(null);
                   setPlayMode('hub');
                 }}
                 onRequireLogin={requireLogin}
-                onRequireRules={() => openRules(true)}
-                onBanned={handleAccountBanned}
-                onOpenWallet={() => openWallet('deposit')}
-                onBalanceChanged={(newBalanceCents) =>
-                  setUser((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          balanceCents: newBalanceCents,
-                          saldoFichas: Math.round(newBalanceCents / 100),
-                        }
-                      : prev,
-                  )
-                }
-                onRefreshUser={refreshUser}
               />
             )}
 

@@ -429,13 +429,13 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
               <div className="flex flex-col justify-between p-5 md:col-span-7">
                 <div>
                   <div className="text-xs font-extrabold tracking-wider text-red-400 uppercase">
-                    F1 3D OFICIAL • CIRCUITO URBANO NOTURNO
+                    F1 3D MULTIPLAYER • ATÉ 8 PILOTOS SIMULTÂNEOS
                   </div>
                   <h3 className="font-display mt-1 text-2xl font-extrabold text-white uppercase">
                     FÓRMULA 1 GRAND PRIX
                   </h3>
                   <p className="mt-2 text-sm leading-relaxed text-zinc-300">
-                    Ferrari F1 3D, pórtico oficial de 5 luzes vermelhas, punição de queima de largada (+5s), Track Limits, zonas DRS, Pit Lane (80 km/h), faíscas no assoalho, volante F1 com LEDs, pedais realistas e TURBO/ERS.
+                    Lobby multiplayer para até 8 jogadores com 8 equipes exclusivas, largada sincronizada de 5 luzes FIA, DRS, ERS, Pit Lane (80 km/h) e pódio oficial em tempo real.
                   </p>
                 </div>
                 <button

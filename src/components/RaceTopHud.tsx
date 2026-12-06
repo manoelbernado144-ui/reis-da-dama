@@ -16,8 +16,10 @@ export interface RaceTopHudProps {
   totalDistanceMeters: number;
   /** Elapsed race time in milliseconds */
   elapsedMs: number;
-  /** Current race position (1 or 2) */
-  position: 1 | 2;
+  /** Current race position (1..8) */
+  position: number;
+  /** Total racers in the grid (default 2, up to 8 in F1 multiplayer) */
+  totalRacers?: number;
   /** Short secondary status label (e.g. "Volta 2/3" or "Alt. 94m") */
   stageLabel: string;
   /** Formatted prize value (e.g. "R$ 18,00") or mode label ("Treino") */
@@ -76,6 +78,7 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
   totalDistanceMeters,
   elapsedMs,
   position,
+  totalRacers = 2,
   stageLabel,
   prizeDisplay,
   multiplierDisplay,
@@ -124,7 +127,7 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
 
             <div className="flex h-9 items-center gap-2 rounded-lg border border-white/12 bg-[#090B12]/90 px-2.5 sm:h-10 md:hidden">
               <span className="font-mono text-xs font-black text-amber-400 tabular-nums">
-                {position}º/2
+                {position}º/{totalRacers}
               </span>
               <span className="h-3.5 w-px bg-white/12" />
               <span className="font-mono text-[11px] font-bold text-slate-200 tabular-nums">
@@ -225,14 +228,14 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
                     TEMPO
                   </span>
                   <span className="hidden font-mono text-[10px] font-black text-amber-400 tabular-nums md:inline">
-                    {position}º/2
+                    {position}º/{totalRacers}
                   </span>
                 </div>
                 <div className="mt-0.5 font-mono text-[15px] leading-none font-black tracking-tight text-white tabular-nums sm:text-2xl">
                   {formattedTime}
                 </div>
                 <div className="mt-1 truncate text-[9px] font-semibold text-slate-400 sm:text-[10px]">
-                  Posição <span className="font-mono font-bold text-amber-300">{position}º</span> de 2
+                  Posição <span className="font-mono font-bold text-amber-300">{position}º</span> de {totalRacers}
                 </div>
               </div>
 

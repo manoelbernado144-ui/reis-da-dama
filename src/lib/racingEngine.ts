@@ -93,6 +93,50 @@ export interface RaceControlsInput {
   steerAnalog?: number | null;
 }
 
+export interface F1GridCarConfig {
+  userId: string;
+  username: string;
+  gridIndex: number; // 0..7
+  primaryColor: number;
+  accentColor: number;
+  underglowColor: number;
+  hexColor: string;
+  isLocal: boolean;
+}
+
+export interface F1CarMovePacket {
+  user_id: string;
+  /** World X coordinate */
+  x: number;
+  /** World Z coordinate (2D track plane Y) */
+  y: number;
+  /** Optional 3D elevation */
+  elevation?: number;
+  /** Car heading angle in radians */
+  angle: number;
+  vx?: number;
+  vz?: number;
+  speed?: number;
+  steer?: number;
+  nitro?: boolean;
+  braking?: boolean;
+  drs?: boolean;
+  lap?: number;
+  progress?: number;
+  ts?: number;
+}
+
+export interface RaceRacerSnapshot {
+  userId: string;
+  username: string;
+  hexColor: string;
+  x: number;
+  z: number;
+  lap: number;
+  progress: number;
+  isLocal: boolean;
+}
+
 export interface RaceHudSnapshot {
   speedKmh: number;
   gear: number;
@@ -102,7 +146,9 @@ export interface RaceHudSnapshot {
   totalLaps: number;
   totalProgress: number;
   opponentProgress: number;
-  position: 1 | 2;
+  position: number;
+  totalRacers?: number;
+  racers?: RaceRacerSnapshot[];
   playerX: number;
   playerZ: number;
   opponentX: number;
@@ -140,6 +186,7 @@ export interface RaceHudSnapshot {
 export interface RacingEngineCallbacks {
   onHudUpdate: (hud: RaceHudSnapshot) => void;
   onTelemetrySend?: (packet: CorridaTelemetryPacket) => void;
+  onCarMoveSend?: (packet: F1CarMovePacket) => void;
   onFinish?: (finishTimeMs: number) => void;
 }
 
@@ -152,6 +199,8 @@ export interface RacingEngineOptions {
   gameMode?: RaceGameMode;
   /** Optional public Supabase .glb/.gltf URL for the mode's 3D car model */
   customModelUrl?: string | null;
+  /** Optional 2-8 player Formula 1 multiplayer grid with custom team liveries */
+  multiplayerGrid?: F1GridCarConfig[] | null;
   callbacks: RacingEngineCallbacks;
 }
 
@@ -1934,6 +1983,64 @@ class RaceAudioSynth {
 // MAIN THREE.JS RACING ENGINE
 // ============================================================================
 
+interface RemoteMultiCar {
+  config: F1GridCarConfig;
+  rig: JdmCarRig;
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  targetHeading: number;
+  vx: number;
+  vz: number;
+  speed: number;
+  steer: number;
+  wheelSpin: number;
+  nitro: boolean;
+  braking: boolean;
+  drs: boolean;
+  lap: number;
+  progress: number;
+  lastTs: number;
+}
+
+function createPilotNameplateSprite(username: string, hexColor: string): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 256, 64);
+    ctx.fillStyle = 'rgba(9, 11, 18, 0.86)';
+    ctx.beginPath();
+    ctx.roundRect(10, 10, 236, 44, 12);
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = hexColor;
+    ctx.stroke();
+
+    ctx.fillStyle = hexColor;
+    ctx.fillRect(18, 18, 8, 28);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 22px ui-sans-serif, system-ui, sans-serif';
+    ctx.textBaseline = 'middle';
+    const label = username.trim().slice(0, 14) || 'Piloto';
+    ctx.fillText(label, 34, 33);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(3.2, 0.8, 1);
+  sprite.position.set(0, 2.35, 0);
+  sprite.renderOrder = 10;
+  return sprite;
+}
+
 export class RacingEngine {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
@@ -1951,6 +2058,9 @@ export class RacingEngine {
   private soloAiOpponent: boolean;
   private gameMode: RaceGameMode;
   private callbacks: RacingEngineCallbacks;
+  private multiplayerGrid: F1GridCarConfig[] | null = null;
+  private localGridConfig: F1GridCarConfig | null = null;
+  private remoteCars = new Map<string, RemoteMultiCar>();
 
   private playerRig: JdmCarRig;
   private opponentRig: JdmCarRig;
@@ -2155,7 +2265,14 @@ export class RacingEngine {
     this.buildWorld(maxAniso);
 
     const shadowTex = createContactShadowTexture();
-    // Mode-exclusive 3D vehicles: Mode 1 = Tuned JDM Drift Coupes | Mode 2 = Scuderia Ferrari F1 Cars
+    const multiGrid =
+      options.multiplayerGrid && options.multiplayerGrid.length > 0
+        ? options.multiplayerGrid.slice(0, 8)
+        : null;
+    this.multiplayerGrid = multiGrid;
+    this.localGridConfig = multiGrid ? multiGrid.find((c) => c.isLocal) ?? multiGrid[0] : null;
+
+    // Mode-exclusive 3D vehicles: Mode 1 = Tuned JDM Drift Coupes | Mode 2 = Formula 1 Cars (up to 8 players)
     if (this.gameMode === 'drift') {
       this.playerRig = createJdmDriftCarRig(
         0x0f52ba,
@@ -2173,6 +2290,63 @@ export class RacingEngine {
         !this.isSoftwareGl,
         false
       );
+    } else if (multiGrid && this.localGridConfig) {
+      this.playerRig = createFerrariF1CarRig(
+        this.localGridConfig.primaryColor,
+        this.localGridConfig.accentColor,
+        this.localGridConfig.underglowColor,
+        shadowTex,
+        !this.isSoftwareGl,
+        true
+      );
+      // Dummy off-scene rig for legacy field safety; actual opponents live in this.remoteCars
+      this.opponentRig = createFerrariF1CarRig(
+        0x1d4ed8,
+        0x22d3ee,
+        0x06b6d4,
+        shadowTex,
+        false,
+        false
+      );
+      this.opponentRig.root.visible = false;
+
+      for (const cfg of multiGrid) {
+        if (cfg.isLocal) continue;
+        const rig = createFerrariF1CarRig(
+          cfg.primaryColor,
+          cfg.accentColor,
+          cfg.underglowColor,
+          shadowTex,
+          !this.isSoftwareGl,
+          false
+        );
+        const tag = createPilotNameplateSprite(cfg.username, cfg.hexColor);
+        rig.root.add(tag);
+        this.scene.add(rig.root);
+        this.remoteCars.set(cfg.userId, {
+          config: cfg,
+          rig,
+          x: 0,
+          y: 0.06,
+          z: 0,
+          heading: Math.PI,
+          targetX: 0,
+          targetY: 0.06,
+          targetZ: 0,
+          targetHeading: Math.PI,
+          vx: 0,
+          vz: 0,
+          speed: 0,
+          steer: 0,
+          wheelSpin: 0,
+          nitro: false,
+          braking: false,
+          drs: false,
+          lap: 1,
+          progress: 0,
+          lastTs: 0,
+        });
+      }
     } else {
       this.playerRig = createFerrariF1CarRig(
         0xdc0000,
@@ -2203,7 +2377,9 @@ export class RacingEngine {
     }
 
     this.scene.add(this.playerRig.root);
-    this.scene.add(this.opponentRig.root);
+    if (!multiGrid) {
+      this.scene.add(this.opponentRig.root);
+    }
 
     // Pooled Tire Smoke Particles, Golden Titanium Underbody Sparks & Live Rubber Drift Skid Marks
     this.tireSmoke = new TireSmokeSystem(this.scene, 140);
@@ -2434,10 +2610,17 @@ export class RacingEngine {
     startLine.receiveShadow = !this.isSoftwareGl;
     this.scene.add(startLine);
 
-    const gridMarkSample = samples[samples.length - 5];
-    const gridAngle = Math.atan2(gridMarkSample.tx, gridMarkSample.tz);
     const gridPaintMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.65 });
-    for (const lat of [-3.6, 3.6]) {
+    const gridSlotsCount = this.gameMode === 'f1' ? 8 : 2;
+    for (let slotIdx = 0; slotIdx < gridSlotsCount; slotIdx++) {
+      const row = Math.floor(slotIdx / 2);
+      const isRight = slotIdx % 2 === 1;
+      const sampleOffset = this.gameMode === 'f1' ? 5 + row * 4 + (isRight ? 2 : 0) : 5;
+      const idx = (samples.length - sampleOffset + samples.length) % samples.length;
+      const gridMarkSample = samples[idx];
+      const gridAngle = Math.atan2(gridMarkSample.tx, gridMarkSample.tz);
+      const lat = isRight ? 3.6 : -3.6;
+
       const boxGroup = new THREE.Group();
       boxGroup.position.set(
         gridMarkSample.x + gridMarkSample.nx * lat,
@@ -3211,23 +3394,39 @@ export class RacingEngine {
     this.scene.add(skylineInst);
   }
 
+  private getGridSlotPose(slotIndex: number) {
+    const samples = this.circuit.samples;
+    const clamped = Math.max(0, Math.min(7, slotIndex));
+    const row = Math.floor(clamped / 2);
+    const isRight = clamped % 2 === 1;
+    const sampleOffset = this.gameMode === 'f1' ? 5 + row * 4 + (isRight ? 2 : 0) : 5;
+    const idx = (samples.length - sampleOffset + samples.length) % samples.length;
+    const sample = samples[idx];
+    const lat = isRight ? 3.6 : -3.6;
+    return {
+      idx,
+      sample,
+      x: sample.x + sample.nx * lat,
+      z: sample.z + sample.nz * lat,
+      heading: Math.atan2(sample.tx, sample.tz),
+    };
+  }
+
   public resetGridPositions() {
     const samples = this.circuit.samples;
     // Place grid squarely inside painted asphalt boxes just behind the checkered start/finish line
-    const gridIdx = samples.length - 5;
-    const gridSample = samples[gridIdx];
-    const startHeading = Math.atan2(gridSample.tx, gridSample.tz);
+    const myGridIndex = this.localGridConfig
+      ? this.localGridConfig.gridIndex
+      : this.playerSlot === 1
+        ? 0
+        : 1;
+    const myPose = this.getGridSlotPose(myGridIndex);
+    const oppPose = this.getGridSlotPose(this.playerSlot === 1 ? 1 : 0);
 
-    const p1Lat = -3.6;
-    const p2Lat = 3.6;
-
-    const myLat = this.playerSlot === 1 ? p1Lat : p2Lat;
-    const oppLat = this.playerSlot === 1 ? p2Lat : p1Lat;
-
-    this.px = gridSample.x + gridSample.nx * myLat;
+    this.px = myPose.x;
     this.py = 0.06;
-    this.pz = gridSample.z + gridSample.nz * myLat;
-    this.pHeading = startHeading;
+    this.pz = myPose.z;
+    this.pHeading = myPose.heading;
     this.pVx = 0;
     this.pVy = 0;
     this.pVz = 0;
@@ -3238,11 +3437,11 @@ export class RacingEngine {
     this.pBraking = false;
     this.pRoll = 0;
     this.pPitch = 0;
-    this.pSampleIdx = gridIdx;
+    this.pSampleIdx = myPose.idx;
     this.pLap = 1;
     this.pCheckpointMask = 0;
     this.pHasCrossedStart = false;
-    this.pPrevT = gridSample.t;
+    this.pPrevT = myPose.sample.t;
     this.pTotalProgress = 0;
     this.pFinished = false;
     this.pActiveShortcut = null;
@@ -3263,14 +3462,14 @@ export class RacingEngine {
     this.f1LightsLit = 0;
     this.f1RedLightsActive = false;
 
-    this.oppX = gridSample.x + gridSample.nx * oppLat;
+    this.oppX = oppPose.x;
     this.oppY = 0.06;
-    this.oppZ = gridSample.z + gridSample.nz * oppLat;
-    this.oppHeading = startHeading;
+    this.oppZ = oppPose.z;
+    this.oppHeading = oppPose.heading;
     this.oppTargetX = this.oppX;
     this.oppTargetY = 0.06;
     this.oppTargetZ = this.oppZ;
-    this.oppTargetHeading = startHeading;
+    this.oppTargetHeading = oppPose.heading;
     this.oppVx = 0;
     this.oppVz = 0;
     this.oppSpeed = 0;
@@ -3278,14 +3477,40 @@ export class RacingEngine {
     this.oppNitro = false;
     this.oppBraking = false;
     this.oppProgress = 0;
-    this.oppAiT = gridSample.t;
+    this.oppAiT = samples[samples.length - 5].t;
     this.oppAiLap = 1;
     this.oppAiCrossedStart = false;
 
     this.syncCarRig(this.playerRig, this.px, this.py, this.pz, this.pHeading, 0, 0, false, false, 0, 0);
-    this.syncCarRig(this.opponentRig, this.oppX, this.oppY, this.oppZ, this.oppHeading, 0, 0, false, false, 0, 0);
+    if (!this.multiplayerGrid) {
+      this.syncCarRig(this.opponentRig, this.oppX, this.oppY, this.oppZ, this.oppHeading, 0, 0, false, false, 0, 0);
+    } else {
+      for (const remote of this.remoteCars.values()) {
+        const pose = this.getGridSlotPose(remote.config.gridIndex);
+        remote.x = pose.x;
+        remote.y = 0.06;
+        remote.z = pose.z;
+        remote.heading = pose.heading;
+        remote.targetX = pose.x;
+        remote.targetY = 0.06;
+        remote.targetZ = pose.z;
+        remote.targetHeading = pose.heading;
+        remote.vx = 0;
+        remote.vz = 0;
+        remote.speed = 0;
+        remote.steer = 0;
+        remote.wheelSpin = 0;
+        remote.nitro = false;
+        remote.braking = false;
+        remote.drs = false;
+        remote.lap = 1;
+        remote.progress = 0;
+        remote.lastTs = 0;
+        this.syncCarRig(remote.rig, remote.x, remote.y, remote.z, remote.heading, 0, 0, false, false, 0, 0);
+      }
+    }
 
-    // Position tighter NFS-style chase camera cleanly behind player's Ferrari SF90 XX
+    // Position tighter NFS-style chase camera cleanly behind player's car
     const fx = Math.sin(this.pHeading);
     const fz = Math.cos(this.pHeading);
     this.camera.position.set(this.px - fx * 6.9, 2.65, this.pz - fz * 6.9);
@@ -3385,6 +3610,29 @@ export class RacingEngine {
     this.oppNitro = packet.nitro;
     this.oppBraking = packet.braking;
     this.oppProgress = packet.progress;
+  }
+
+  public setRemoteCarMove(packet: F1CarMovePacket) {
+    if (!this.multiplayerGrid) return;
+    const remote = this.remoteCars.get(packet.user_id);
+    if (!remote) return;
+    const ts = typeof packet.ts === 'number' ? packet.ts : Date.now();
+    if (remote.lastTs > 0 && ts < remote.lastTs) return;
+    remote.lastTs = ts;
+    remote.targetX = packet.x;
+    remote.targetY = typeof packet.elevation === 'number' ? packet.elevation : 0.06;
+    remote.targetZ = packet.y;
+    remote.targetHeading = packet.angle;
+    const spd = typeof packet.speed === 'number' ? packet.speed : remote.speed;
+    remote.vx = typeof packet.vx === 'number' ? packet.vx : Math.sin(packet.angle) * spd;
+    remote.vz = typeof packet.vz === 'number' ? packet.vz : Math.cos(packet.angle) * spd;
+    remote.speed = spd;
+    remote.steer = typeof packet.steer === 'number' ? packet.steer : 0;
+    remote.nitro = Boolean(packet.nitro);
+    remote.braking = Boolean(packet.braking);
+    remote.drs = Boolean(packet.drs);
+    if (typeof packet.lap === 'number') remote.lap = packet.lap;
+    if (typeof packet.progress === 'number') remote.progress = packet.progress;
   }
 
   private projectOnShortcut(sc: ShortcutCorridor, x: number, z: number): { s: number; lat: number } {
@@ -3966,6 +4214,41 @@ export class RacingEngine {
   }
 
   private stepOpponent(dt: number) {
+    if (this.multiplayerGrid) {
+      for (const remote of this.remoteCars.values()) {
+        if (remote.lastTs > 0) {
+          remote.targetX += remote.vx * dt * 0.45;
+          remote.targetZ += remote.vz * dt * 0.45;
+          remote.x = THREE.MathUtils.damp(remote.x, remote.targetX, 13, dt);
+          remote.y = THREE.MathUtils.damp(remote.y, remote.targetY, 15, dt);
+          remote.z = THREE.MathUtils.damp(remote.z, remote.targetZ, 13, dt);
+
+          let diff = remote.targetHeading - remote.heading;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          remote.heading += diff * Math.min(1, dt * 13);
+        }
+
+        remote.wheelSpin += (remote.speed / 0.41) * dt;
+        this.syncCarRig(
+          remote.rig,
+          remote.x,
+          remote.y,
+          remote.z,
+          remote.heading,
+          remote.steer * 0.42,
+          remote.wheelSpin,
+          remote.braking,
+          remote.nitro,
+          0,
+          0,
+          false,
+          remote.drs
+        );
+      }
+      return;
+    }
+
     if (this.soloAiOpponent) {
       if (this.raceStarted && this.oppAiLap <= this.totalLaps) {
         const samples = this.circuit.samples;
@@ -4236,6 +4519,7 @@ export class RacingEngine {
     // Broadcast telemetry ~25 Hz (every 40ms) during active race
     if (now - this.lastTelemetryMs >= 40) {
       this.lastTelemetryMs = now;
+      const nowEpoch = Date.now();
       this.callbacks.onTelemetrySend?.({
         slot: this.playerSlot,
         x: Number(this.px.toFixed(2)),
@@ -4250,8 +4534,28 @@ export class RacingEngine {
         braking: this.pBraking,
         lap: this.pLap,
         progress: Number(this.pTotalProgress.toFixed(4)),
-        ts: Date.now(),
+        ts: nowEpoch,
       });
+
+      if (this.callbacks.onCarMoveSend && this.localGridConfig) {
+        this.callbacks.onCarMoveSend({
+          user_id: this.localGridConfig.userId,
+          x: Number(this.px.toFixed(2)),
+          y: Number(this.pz.toFixed(2)),
+          elevation: Number(this.py.toFixed(2)),
+          angle: Number(this.pHeading.toFixed(3)),
+          vx: Number(this.pVx.toFixed(2)),
+          vz: Number(this.pVz.toFixed(2)),
+          speed: Number(this.pSpeed.toFixed(2)),
+          steer: Number(this.pSteerAngle.toFixed(2)),
+          nitro: this.pNitroActive,
+          braking: this.pBraking,
+          drs: this.pDrsOpen,
+          lap: this.pLap,
+          progress: Number(this.pTotalProgress.toFixed(4)),
+          ts: nowEpoch,
+        });
+      }
     }
 
     // Update React HUD ~20 Hz (every 50ms) to keep React ultra-smooth
@@ -4279,6 +4583,45 @@ export class RacingEngine {
         Math.max(0, Math.round(this.pTotalProgress * this.circuit.totalLength))
       );
 
+      let livePosition = this.pTotalProgress >= this.oppProgress ? 1 : 2;
+      let totalRacers = 2;
+      let racersSnapshot: RaceRacerSnapshot[] | undefined;
+      let leaderOppProgress = this.oppProgress;
+
+      if (this.multiplayerGrid && this.localGridConfig) {
+        const list: RaceRacerSnapshot[] = [
+          {
+            userId: this.localGridConfig.userId,
+            username: this.localGridConfig.username,
+            hexColor: this.localGridConfig.hexColor,
+            x: this.px,
+            z: this.pz,
+            lap: Math.min(this.totalLaps, this.pLap),
+            progress: this.pTotalProgress,
+            isLocal: true,
+          },
+        ];
+        leaderOppProgress = 0;
+        for (const r of this.remoteCars.values()) {
+          if (r.progress > leaderOppProgress) leaderOppProgress = r.progress;
+          list.push({
+            userId: r.config.userId,
+            username: r.config.username,
+            hexColor: r.config.hexColor,
+            x: r.x,
+            z: r.z,
+            lap: Math.min(this.totalLaps, r.lap),
+            progress: r.progress,
+            isLocal: false,
+          });
+        }
+        list.sort((a, b) => b.progress - a.progress);
+        totalRacers = list.length;
+        const myRankIdx = list.findIndex((item) => item.isLocal);
+        livePosition = myRankIdx >= 0 ? myRankIdx + 1 : 1;
+        racersSnapshot = list;
+      }
+
       this.callbacks.onHudUpdate({
         speedKmh,
         gear,
@@ -4287,8 +4630,10 @@ export class RacingEngine {
         lap: Math.min(this.totalLaps, this.pLap),
         totalLaps: this.totalLaps,
         totalProgress: this.pTotalProgress,
-        opponentProgress: this.oppProgress,
-        position: this.pTotalProgress >= this.oppProgress ? 1 : 2,
+        opponentProgress: leaderOppProgress,
+        position: livePosition,
+        totalRacers,
+        racers: racersSnapshot,
         playerX: this.px,
         playerZ: this.pz,
         opponentX: this.oppX,
