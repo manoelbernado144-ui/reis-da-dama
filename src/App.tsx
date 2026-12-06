@@ -135,8 +135,8 @@ function clearStoredPlayerSession(): void {
   }
 }
 
-const HERO_IMG = '/src/assets/images/hero_stadium_night_1795994181846.jpg';
-const BANNER_DAMA_XADREZ_IMG = '/src/assets/images/banner_dama_xadrez_rei_1796518533705.jpg';
+const HERO_IMG = '/assets/aistudio/image_b19f9cea_a70cef6a.jpg';
+const BANNER_DAMA_XADREZ_IMG = '/assets/aistudio/image_71d8674d_3040ef71.jpg';
 const MODE_DAMA_IMG = '/src/assets/images/mode_dama_board_1795996056314.jpg';
 const MODE_VELHA_IMG = '/src/assets/images/mode_velha_board_1796054739530.jpg';
 const MODE_XADREZ_IMG = '/src/assets/images/mode_xadrez_board_1796054740009.jpg';
@@ -642,17 +642,17 @@ const AppShell: React.FC<AppShellProps> = ({
         {activeTab === 'inicio' && (
           <div>
             {/* Hero Section */}
-            <section className="relative overflow-hidden border-b border-zinc-800/80">
+            <section className="relative overflow-hidden border-b border-zinc-800/80 bg-[#0a0a0a]">
               {!failedImages.hero && (
                 <img
                   src={HERO_IMG}
-                  alt="REIS DA DAMA"
+                  alt="Rei dourado de xadrez e peças de dama em tabuleiro luxuoso"
                   referrerPolicy="no-referrer"
                   onError={() => markImageFailed('hero')}
-                  className="absolute inset-0 h-full w-full object-cover opacity-45"
+                  className="pointer-events-none absolute top-0 right-0 h-full w-full object-cover object-right opacity-95 sm:w-[78%] lg:w-[58%]"
                 />
               )}
-              <div className="absolute inset-0 bg-gradient-to-r from-[#050505] via-[#050505]/85 to-[#050505]/55" />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0a0a0a] via-[#0a0a0a]/75 via-45% to-transparent" />
 
               <div className="relative mx-auto grid max-w-7xl grid-cols-1 items-center gap-10 px-4 py-14 sm:px-6 lg:grid-cols-12 lg:py-20">
                 <div className="lg:col-span-8">
@@ -718,76 +718,54 @@ const AppShell: React.FC<AppShellProps> = ({
                   )}
                 </div>
 
-                <div className="hidden justify-end lg:col-span-4 lg:flex">
-                  <div className="w-64 overflow-hidden rounded-2xl border border-[#FACC15]/30 bg-black/90 p-3">
-                    {!failedImages.crest ? (
-                      <img
-                        src={CREST_IMG}
-                        alt="Escudo REIS DA DAMA"
-                        referrerPolicy="no-referrer"
-                        onError={() => markImageFailed('crest')}
-                        className="aspect-square w-full rounded-xl object-cover"
-                      />
-                    ) : (
-                      <div className="flex aspect-square w-full items-center justify-center rounded-xl bg-zinc-950 text-[#FACC15]">
-                        <Trophy className="h-16 w-16" />
-                      </div>
-                    )}
-                  </div>
-                </div>
+                <div className="hidden lg:col-span-4 lg:block" aria-hidden="true" />
               </div>
             </section>
 
             {/* Online Players List on Início screen */}
             <OnlinePlayersBar />
 
-            {/* Featured Dama & Xadrez Visual Banner */}
+            {/* Featured Xadrez Visual Banner */}
             <section className="mx-auto max-w-7xl px-4 pt-6 sm:px-6">
               <div className="relative overflow-hidden rounded-xl border border-[#FACC15]/30 bg-[#0a0a0a] shadow-2xl">
                 <div className="relative aspect-[16/9] w-full max-h-[420px] bg-[#121212] sm:aspect-[21/9]">
                   {!failedImages.damaXadrezBanner ? (
                     <img
                       src={BANNER_DAMA_XADREZ_IMG}
-                      alt="Tabuleiro 3D de Dama e Xadrez com Rei dourado em destaque"
+                      alt="Tabuleiro de Xadrez com Rei dourado em destaque"
                       referrerPolicy="no-referrer"
                       onError={() => markImageFailed('damaXadrezBanner')}
-                      className="h-full w-full object-cover object-center"
+                      className="h-full w-full object-cover object-right"
                     />
                   ) : (
                     <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#0a0a0a] via-[#121212] to-[#1c1608] text-[#FACC15]">
                       <Trophy className="h-14 w-14 opacity-90" />
                       <span className="font-display mt-2 text-2xl font-extrabold tracking-wide uppercase">
-                        Dama &amp; Xadrez
+                        Reis do Tabuleiro
                       </span>
                     </div>
                   )}
                   <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0a0a0a]/90 via-[#0a0a0a]/25 to-transparent" />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0a0a0a]/70 via-transparent to-transparent" />
                   <div className="pointer-events-none absolute inset-0 ring-1 ring-inset ring-[#FACC15]/15" />
 
                   <div className="absolute inset-x-0 bottom-0 flex flex-wrap items-end justify-between gap-3 p-4 pr-16 sm:p-6 sm:pr-20">
                     <div className="min-w-0">
                       <p className="text-xs font-medium text-[#FACC15]">
-                        Arena Oficial · Dama &amp; Xadrez
+                        Arena Oficial · Xadrez
                       </p>
                       <h2 className="font-display mt-0.5 text-2xl leading-tight font-extrabold tracking-wide text-white uppercase sm:text-3xl">
                         Reis do Tabuleiro
                       </h2>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openGameMode('dama')}
-                        className="min-h-[40px] shrink-0 rounded-lg bg-[#FACC15] px-4 py-2 text-xs font-extrabold tracking-wide text-black whitespace-nowrap uppercase transition-colors hover:bg-[#EAB308]"
-                      >
-                        Jogar Dama
-                      </button>
+                    <div className="flex items-center">
                       <button
                         type="button"
                         onClick={() => openGameMode('xadrez')}
-                        className="min-h-[40px] shrink-0 rounded-lg border border-[#FACC15]/50 bg-[#121212]/85 px-4 py-2 text-xs font-extrabold tracking-wide text-[#FACC15] whitespace-nowrap uppercase transition-colors hover:border-[#FACC15] hover:bg-[#1a1a1d]"
+                        className="min-h-[42px] shrink-0 rounded-lg bg-[#FACC15] px-5 py-2.5 text-xs font-extrabold tracking-wide text-black whitespace-nowrap uppercase transition-colors hover:bg-[#EAB308]"
                       >
-                        Jogar Xadrez
+                        JOGAR XADREZ
                       </button>
                     </div>
                   </div>
