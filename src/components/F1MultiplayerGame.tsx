@@ -4,8 +4,10 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  Coins,
   Crown,
   Flag,
+  Globe,
   Lock,
   Play,
   Plus,
@@ -13,7 +15,30 @@ import {
   RotateCcw,
   Trophy,
   Users,
+  Wallet,
 } from 'lucide-react';
+import { useCurrency } from '../lib/currency';
+import {
+  F1_DEFAULT_BRL_PER_USD,
+  F1_MIN_BET_BRL,
+  F1_MIN_BET_USD,
+  F1_QUICK_BETS_BRL,
+  F1_QUICK_BETS_USD,
+  computeF1PrizeBreakdown,
+  convertF1Amount,
+  debitF1EntryStakeRpc,
+  formatF1Brl,
+  formatF1Currency,
+  formatF1DualCurrency,
+  formatF1Usd,
+  getF1MinBet,
+  payoutF1WinnerRpc,
+  refundF1EntryStakeRpc,
+  sanitizeF1Rate,
+  validateF1BetAmount,
+  type F1BetCurrency,
+  type F1PrizeBreakdown,
+} from '../lib/f1Betting';
 import {
   createF1Room,
   fetchF1RoomDetails,
@@ -29,6 +54,7 @@ import {
   type F1RoomPlayer,
 } from '../lib/f1Multiplayer';
 import { F1_MAX_PLAYERS, F1_TEAMS, getF1TeamById } from '../lib/f1Teams';
+import { parseMoneyInputToCents } from '../lib/format';
 import {
   RacingEngine,
   TOTAL_LAPS,
@@ -48,6 +74,9 @@ interface F1MultiplayerGameProps {
   user: User | null;
   onBack: () => void;
   onRequireLogin: () => void;
+  onOpenWallet: () => void;
+  onBalanceChanged: (balanceCents: number) => void;
+  onRefreshUser: () => void;
   onArenaActiveChange?: (active: boolean) => void;
 }
 
@@ -115,16 +144,32 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   user,
   onBack,
   onRequireLogin,
+  onOpenWallet,
+  onBalanceChanged,
+  onRefreshUser,
   onArenaActiveChange,
 }) => {
+  const { currency: systemCurrency, exchangeRate: systemExchangeRate } = useCurrency();
+  const liveBrlPerUsd = useMemo(
+    () => sanitizeF1Rate(systemExchangeRate || F1_DEFAULT_BRL_PER_USD),
+    [systemExchangeRate],
+  );
+  const accountCurrency: F1BetCurrency =
+    (user?.currency || systemCurrency) === 'BRL' ? 'BRL' : 'USD';
+
   const minimap = useMemo(() => getCircuitMinimapData(), []);
 
-  // Lobby state
+  // Lobby & global betting creation state
   const [openRooms, setOpenRooms] = useState<F1Room[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(true);
   const [newRoomName, setNewRoomName] = useState('');
+  const [createCurrency, setCreateCurrency] = useState<F1BetCurrency>(accountCurrency);
+  const [createBetInput, setCreateBetInput] = useState<string>(
+    accountCurrency === 'USD' ? '5.00' : '3,00',
+  );
   const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showWalletCta, setShowWalletCta] = useState(false);
 
   // Active room & players state
   const [activeRoom, setActiveRoom] = useState<F1Room | null>(null);
@@ -132,7 +177,9 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   const [raceGridPlayers, setRaceGridPlayers] = useState<F1RoomPlayer[] | null>(null);
   const [raceStartAtMs, setRaceStartAtMs] = useState<number | null>(null);
   const [podiumStandings, setPodiumStandings] = useState<PodiumEntry[] | null>(null);
+  const [podiumPrize, setPodiumPrize] = useState<F1PrizeBreakdown | null>(null);
   const [winnerFinishMs, setWinnerFinishMs] = useState<number | null>(null);
+  const [payoutCreditedMsg, setPayoutCreditedMsg] = useState<string | null>(null);
 
   // Solo training fallback state
   const [soloActive, setSoloActive] = useState(false);
@@ -158,6 +205,8 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   const roomChannelReadyRef = useRef(false);
   const autoStartTriggeredRef = useRef<string | null>(null);
   const finishClaimedRef = useRef(false);
+  const rewardedRoomIdsRef = useRef<Set<string>>(new Set());
+  const paidStakeByRoomRef = useRef<Map<string, number>>(new Map());
   const activeRoomRef = useRef<F1Room | null>(null);
   activeRoomRef.current = activeRoom;
   const roomPlayersRef = useRef<F1RoomPlayer[]>([]);
@@ -167,12 +216,15 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   const latestRacersRef = useRef<RaceRacerSnapshot[]>([]);
   const userRef = useRef<User | null>(user);
   userRef.current = user;
+  const onBalanceChangedRef = useRef(onBalanceChanged);
+  onBalanceChangedRef.current = onBalanceChanged;
+  const onRefreshUserRef = useRef(onRefreshUser);
+  onRefreshUserRef.current = onRefreshUser;
 
   const isRacingView = Boolean(
     soloActive || (activeRoom && (activeRoom.status === 'racing' || activeRoom.status === 'finished')),
   );
 
-  // Notify AppShell to hide bottom navigation during fullscreen 3D race
   useEffect(() => {
     onArenaActiveChange?.(isRacingView);
     return () => {
@@ -180,19 +232,58 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
     };
   }, [isRacingView, onArenaActiveChange]);
 
+  // Parsed room creation amount & dual preview
+  const parsedCreateAmount = useMemo(() => {
+    const cents = parseMoneyInputToCents(createBetInput);
+    return Number((cents / 100).toFixed(2));
+  }, [createBetInput]);
+
+  const createValidation = useMemo(
+    () => validateF1BetAmount(parsedCreateAmount, createCurrency),
+    [parsedCreateAmount, createCurrency],
+  );
+
+  const createDualPreview = useMemo(
+    () => formatF1DualCurrency(parsedCreateAmount, createCurrency, liveBrlPerUsd),
+    [parsedCreateAmount, createCurrency, liveBrlPerUsd],
+  );
+
+  const createAccountDebitPreview = useMemo(
+    () => convertF1Amount(parsedCreateAmount, createCurrency, accountCurrency, liveBrlPerUsd),
+    [parsedCreateAmount, createCurrency, accountCurrency, liveBrlPerUsd],
+  );
+
+  const createFullGridPrizePreview = useMemo(
+    () => computeF1PrizeBreakdown(parsedCreateAmount, createCurrency, F1_MAX_PLAYERS, liveBrlPerUsd),
+    [parsedCreateAmount, createCurrency, liveBrlPerUsd],
+  );
+
+  const myBalanceBrl = useMemo(
+    () => Number((Math.max(0, user?.balanceCents || 0) / 100).toFixed(2)),
+    [user?.balanceCents],
+  );
+
+  const myBalanceInAccountCurrency = useMemo(
+    () => convertF1Amount(myBalanceBrl, 'BRL', accountCurrency, liveBrlPerUsd),
+    [myBalanceBrl, accountCurrency, liveBrlPerUsd],
+  );
+
   // ============================================================================
   // 1. LOBBY: LOAD OPEN ROOMS & SUBSCRIBE TO REALTIME postgres_changes
   // ============================================================================
-  const refreshOpenRooms = useCallback(async (silent = false) => {
-    if (!silent) setLoadingRooms(true);
-    const { rooms, error: listErr } = await listOpenF1Rooms();
-    if (listErr) {
-      setError(listErr);
-    } else {
-      setOpenRooms(rooms);
-    }
-    if (!silent) setLoadingRooms(false);
-  }, []);
+  const refreshOpenRooms = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoadingRooms(true);
+      const { rooms, error: listErr } = await listOpenF1Rooms(liveBrlPerUsd);
+      if (listErr) {
+        setError(listErr);
+      } else {
+        setOpenRooms(rooms);
+      }
+      if (!silent) setLoadingRooms(false);
+    },
+    [liveBrlPerUsd],
+  );
 
   useEffect(() => {
     if (activeRoom || soloActive) return;
@@ -201,20 +292,12 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
 
     const lobbyChannel = supabase
       .channel('f1-lobby-realtime')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'f1_rooms' },
-        () => {
-          void refreshOpenRooms(true);
-        },
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'f1_room_players' },
-        () => {
-          void refreshOpenRooms(true);
-        },
-      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'f1_rooms' }, () => {
+        void refreshOpenRooms(true);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'f1_room_players' }, () => {
+        void refreshOpenRooms(true);
+      })
       .subscribe();
 
     return () => {
@@ -265,7 +348,10 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
 
   const syncActiveRoomState = useCallback(
     async (roomId: string) => {
-      const { room: latestRoom, players: latestPlayers } = await fetchF1RoomDetails(roomId);
+      const { room: latestRoom, players: latestPlayers } = await fetchF1RoomDetails(
+        roomId,
+        liveBrlPerUsd,
+      );
       if (!latestRoom) return;
       setRoomPlayers(latestPlayers);
       setActiveRoom(latestRoom);
@@ -275,6 +361,19 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
         setRaceStartAtMs((prev) => prev ?? Date.now() + 5600);
       } else if (latestRoom.status === 'finished') {
         engineRef.current?.stopRace();
+        const gridCount = Math.max(
+          1,
+          (raceGridPlayersRef.current || latestPlayers).length,
+        );
+        setPodiumPrize((prev) =>
+          prev ??
+          computeF1PrizeBreakdown(
+            latestRoom.bet_amount,
+            latestRoom.bet_currency,
+            gridCount,
+            latestRoom.exchange_rate,
+          ),
+        );
         setPodiumStandings((prev) =>
           prev && prev.length > 0
             ? prev
@@ -282,7 +381,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
         );
       }
     },
-    [buildStandingsFromLatest, winnerFinishMs],
+    [liveBrlPerUsd, buildStandingsFromLatest, winnerFinishMs],
   );
 
   useEffect(() => {
@@ -297,7 +396,6 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
     });
 
     channel
-      // Live players list updates (join, leave, team color change, ready toggle)
       .on(
         'postgres_changes',
         {
@@ -310,7 +408,6 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
           void syncActiveRoomState(activeRoomId);
         },
       )
-      // Live room status updates (waiting -> racing -> finished + winner_id)
       .on(
         'postgres_changes',
         {
@@ -322,7 +419,11 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
         (payload) => {
           const updatedRow = payload.new as Record<string, unknown> | undefined;
           if (!updatedRow) return;
-          const updated = normalizeF1Room(updatedRow, roomPlayersRef.current.length);
+          const updated = normalizeF1Room(
+            updatedRow,
+            roomPlayersRef.current.length,
+            activeRoomRef.current?.exchange_rate ?? liveBrlPerUsd,
+          );
           setActiveRoom(updated);
           if (updated.status === 'racing') {
             setRaceGridPlayers((prev) =>
@@ -331,15 +432,28 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
             setRaceStartAtMs((prev) => prev ?? Date.now() + 5600);
           } else if (updated.status === 'finished') {
             engineRef.current?.stopRace();
+            const gridCount = Math.max(
+              1,
+              (raceGridPlayersRef.current || roomPlayersRef.current).length,
+            );
+            setPodiumPrize((prev) =>
+              prev ??
+              computeF1PrizeBreakdown(
+                updated.bet_amount,
+                updated.bet_currency,
+                gridCount,
+                updated.exchange_rate,
+              ),
+            );
             setPodiumStandings((prev) =>
               prev && prev.length > 0
                 ? prev
                 : buildStandingsFromLatest(updated.winner_id, null),
             );
+            onRefreshUserRef.current();
           }
         },
       )
-      // Synchronized race countdown broadcast
       .on('broadcast', { event: 'race_start' }, ({ payload }) => {
         const data = payload as { startAt?: number; players?: F1RoomPlayer[] } | undefined;
         if (data?.players && data.players.length > 0) {
@@ -356,25 +470,27 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
         }
         setActiveRoom((prev) => (prev ? { ...prev, status: 'racing' } : prev));
       })
-      // High-frequency real-time car telemetry (no DB writes!)
       .on('broadcast', { event: 'car_move' }, ({ payload }) => {
         const packet = payload as F1CarMovePacket | undefined;
         if (!packet || !packet.user_id) return;
         if (userRef.current && packet.user_id === userRef.current.id) return;
         engineRef.current?.setRemoteCarMove(packet);
       })
-      // Instant shared podium broadcast when first car crosses the finish line
       .on('broadcast', { event: 'race_finished' }, ({ payload }) => {
         const data = payload as
           | {
               winner_id?: string;
               finish_time_ms?: number;
               standings?: PodiumEntry[];
+              prize?: F1PrizeBreakdown;
             }
           | undefined;
         engineRef.current?.stopRace();
         if (typeof data?.finish_time_ms === 'number') {
           setWinnerFinishMs(data.finish_time_ms);
+        }
+        if (data?.prize) {
+          setPodiumPrize(data.prize);
         }
         setActiveRoom((prev) =>
           prev
@@ -392,6 +508,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
             buildStandingsFromLatest(data?.winner_id || null, data?.finish_time_ms ?? null),
           );
         }
+        onRefreshUserRef.current();
       })
       .subscribe((status) => {
         roomChannelReadyRef.current = status === 'SUBSCRIBED';
@@ -404,7 +521,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
       roomChannelRef.current = null;
       void supabase.removeChannel(channel);
     };
-  }, [activeRoomId, syncActiveRoomState, buildStandingsFromLatest]);
+  }, [activeRoomId, liveBrlPerUsd, syncActiveRoomState, buildStandingsFromLatest]);
 
   // ============================================================================
   // 3. AUTO-START WHEN ALL READY (MIN 2) OR ROOM REACHES 8 PLAYERS
@@ -522,8 +639,20 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
             });
 
             if (claimedWin) {
+              const gridCount = Math.max(
+                1,
+                (raceGridPlayersRef.current || roomPlayersRef.current).length,
+              );
+              const breakdown = computeF1PrizeBreakdown(
+                currRoom.bet_amount,
+                currRoom.bet_currency,
+                gridCount,
+                currRoom.exchange_rate,
+              );
               const finalStandings = buildStandingsFromLatest(currUser.id, finishTimeMs);
+
               setWinnerFinishMs(finishTimeMs);
+              setPodiumPrize(breakdown);
               setPodiumStandings(finalStandings);
               setActiveRoom((prev) =>
                 prev ? { ...prev, status: 'finished', winner_id: currUser.id } : prev,
@@ -539,8 +668,39 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                     winner_name: currUser.name,
                     finish_time_ms: finishTimeMs,
                     standings: finalStandings,
+                    prize: breakdown,
                   },
                 });
+              }
+
+              // Credit global accumulated prize converted to winner's account currency (idempotent per room)
+              if (currUser.email && !rewardedRoomIdsRef.current.has(currRoom.id)) {
+                rewardedRoomIdsRef.current.add(currRoom.id);
+                const payout = await payoutF1WinnerRpc({
+                  winnerEmail: currUser.email,
+                  betAmount: currRoom.bet_amount,
+                  roomCurrency: currRoom.bet_currency,
+                  playerCount: gridCount,
+                  exchangeRate: currRoom.exchange_rate,
+                });
+
+                if (payout.ok) {
+                  if (payout.newBalanceCents !== null) {
+                    onBalanceChangedRef.current(payout.newBalanceCents);
+                  }
+                  const winnerAcctCurr: F1BetCurrency =
+                    currUser.currency === 'BRL' ? 'BRL' : 'USD';
+                  const creditedDisplay =
+                    winnerAcctCurr === 'USD'
+                      ? formatF1Usd(payout.breakdown.winnerPrizeUsd)
+                      : formatF1Brl(payout.breakdown.winnerPrizeBrl);
+                  setPayoutCreditedMsg(
+                    `Prêmio de ${creditedDisplay} creditado na sua conta!`,
+                  );
+                } else if (payout.error) {
+                  setError(`Erro ao creditar prêmio: ${payout.error}`);
+                }
+                onRefreshUserRef.current();
               }
             }
           })();
@@ -557,12 +717,10 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
     };
   }, [engineSessionKey, soloActive, buildStandingsFromLatest]);
 
-  // Keep mute synced
   useEffect(() => {
     engineRef.current?.setMuted(muted);
   }, [muted]);
 
-  // Unlock Web Audio on first gesture
   useEffect(() => {
     if (!isRacingView) return;
     const unlock = () => engineRef.current?.unlockAudio();
@@ -594,9 +752,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
     }
 
     const targetStartMs =
-      !soloActive && raceStartAtMs !== null
-        ? raceStartAtMs
-        : Date.now() + 5500;
+      !soloActive && raceStartAtMs !== null ? raceStartAtMs : Date.now() + 5500;
     const seqStartMs = targetStartMs - 5500;
 
     let lastLit = -1;
@@ -640,7 +796,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
     };
   }, [isRacingView, soloActive, activeRoom?.status, raceStartAtMs, soloRunId]);
 
-  // Keyboard Controls (W/A/S/D, Arrow Keys, Space/Shift for ERS)
+  // Keyboard Controls
   useEffect(() => {
     if (!isRacingView) return;
 
@@ -702,65 +858,239 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   }, []);
 
   // ============================================================================
-  // ROOM ACTIONS
+  // GLOBAL CROSS-CURRENCY ROOM ACTIONS (CREATE, JOIN, REFUND ON LEAVE)
   // ============================================================================
+  function handleSwitchCreateCurrency(nextCurr: F1BetCurrency) {
+    setCreateCurrency(nextCurr);
+    setCreateBetInput(nextCurr === 'USD' ? '5.00' : '3,00');
+    setError(null);
+    setShowWalletCta(false);
+  }
+
   async function handleCreateRoom(e: React.FormEvent) {
     e.preventDefault();
-    if (!user) {
+    if (!user || !user.email) {
       onRequireLogin();
       return;
     }
     if (busyAction) return;
+
+    const check = validateF1BetAmount(parsedCreateAmount, createCurrency);
+    if (!check.valid) {
+      setError(check.error || 'Valor de aposta inválido.');
+      setShowWalletCta(false);
+      return;
+    }
+
+    const requiredBrl = convertF1Amount(parsedCreateAmount, createCurrency, 'BRL', liveBrlPerUsd);
+    if (myBalanceBrl + 0.001 < requiredBrl) {
+      const dual = formatF1DualCurrency(parsedCreateAmount, createCurrency, liveBrlPerUsd);
+      setError(
+        `Saldo insuficiente para criar esta sala (${dual.combined}). Seu saldo atual é ${formatF1Currency(myBalanceInAccountCurrency, accountCurrency)}.`,
+      );
+      setShowWalletCta(true);
+      return;
+    }
+
     setBusyAction(true);
     setError(null);
+    setShowWalletCta(false);
+    setPayoutCreditedMsg(null);
     autoStartTriggeredRef.current = null;
     setPodiumStandings(null);
+    setPodiumPrize(null);
     setWinnerFinishMs(null);
     setRaceGridPlayers(null);
     setRaceStartAtMs(null);
 
+    // 1. Atomic cross-currency debit via Supabase RPC
+    const debit = await debitF1EntryStakeRpc({
+      email: user.email,
+      betAmount: parsedCreateAmount,
+      roomCurrency: createCurrency,
+      accountCurrency,
+      exchangeRate: liveBrlPerUsd,
+    });
+
+    if (!debit.ok) {
+      setBusyAction(false);
+      setError(debit.error || 'Não foi possível debitar a entrada da sala.');
+      setShowWalletCta(Boolean(debit.insufficient));
+      return;
+    }
+
+    if (debit.newBalanceCents !== null) {
+      onBalanceChanged(debit.newBalanceCents);
+    }
+
+    // 2. Create room in Supabase f1_rooms + insert creator in f1_room_players
     const { room, players, error: createErr } = await createF1Room({
       roomName: newRoomName,
       userId: user.id,
       username: user.name || 'Piloto F1',
+      betAmount: parsedCreateAmount,
+      betCurrency: createCurrency,
+      exchangeRate: liveBrlPerUsd,
+      paidCurrency: accountCurrency,
+      paidAmount: debit.chargedAccountAmount,
+      paidBrl: debit.chargedBrl,
     });
 
-    setBusyAction(false);
     if (createErr || !room) {
+      // Rollback debit automatically if room creation failed
+      const refund = await refundF1EntryStakeRpc({
+        email: user.email,
+        amountBrl: debit.chargedBrl,
+      });
+      if (refund.newBalanceCents !== null) {
+        onBalanceChanged(refund.newBalanceCents);
+      } else {
+        onRefreshUser();
+      }
+      setBusyAction(false);
       setError(createErr || 'Não foi possível criar a sala de Fórmula 1.');
       return;
     }
+
+    paidStakeByRoomRef.current.set(room.id, debit.chargedBrl);
+    setBusyAction(false);
     setNewRoomName('');
     setRoomPlayers(players);
     setActiveRoom(room);
   }
 
-  async function handleJoinRoom(roomId: string) {
-    if (!user) {
+  async function handleJoinRoom(targetRoom: F1Room) {
+    if (!user || !user.email) {
       onRequireLogin();
       return;
     }
     if (busyAction) return;
+
+    const roomRate = sanitizeF1Rate(targetRoom.exchange_rate || liveBrlPerUsd);
+    const requiredBrl = convertF1Amount(
+      targetRoom.bet_amount,
+      targetRoom.bet_currency,
+      'BRL',
+      roomRate,
+    );
+
+    // Check if player is already inside this room (no double charge!)
+    const preCheck = await fetchF1RoomDetails(targetRoom.id, roomRate);
+    const alreadyInside = preCheck.players.some((p) => p.user_id === user.id);
+
+    if (!alreadyInside) {
+      if (preCheck.room && preCheck.room.status !== 'waiting') {
+        setError('Esta corrida já iniciou ou foi finalizada.');
+        void refreshOpenRooms(true);
+        return;
+      }
+      if (preCheck.players.length >= (targetRoom.max_players || F1_MAX_PLAYERS)) {
+        setError(`Sala lotada (${targetRoom.max_players || F1_MAX_PLAYERS}/${F1_MAX_PLAYERS} pilotos).`);
+        void refreshOpenRooms(true);
+        return;
+      }
+      if (myBalanceBrl + 0.001 < requiredBrl) {
+        const dual = formatF1DualCurrency(
+          targetRoom.bet_amount,
+          targetRoom.bet_currency,
+          roomRate,
+        );
+        const neededInAcct = convertF1Amount(
+          targetRoom.bet_amount,
+          targetRoom.bet_currency,
+          accountCurrency,
+          roomRate,
+        );
+        setError(
+          `Saldo insuficiente. Entrada: ${dual.combined} (desconta ${formatF1Currency(neededInAcct, accountCurrency)} do seu saldo atual de ${formatF1Currency(myBalanceInAccountCurrency, accountCurrency)}).`,
+        );
+        setShowWalletCta(true);
+        return;
+      }
+    }
+
     setBusyAction(true);
     setError(null);
+    setShowWalletCta(false);
+    setPayoutCreditedMsg(null);
     autoStartTriggeredRef.current = null;
     setPodiumStandings(null);
+    setPodiumPrize(null);
     setWinnerFinishMs(null);
     setRaceGridPlayers(null);
     setRaceStartAtMs(null);
 
-    const { room, players, error: joinErr } = await joinF1Room({
-      roomId,
+    let chargedBrl = 0;
+    let chargedAcct = 0;
+
+    if (!alreadyInside && requiredBrl > 0) {
+      const debit = await debitF1EntryStakeRpc({
+        email: user.email,
+        betAmount: targetRoom.bet_amount,
+        roomCurrency: targetRoom.bet_currency,
+        accountCurrency,
+        exchangeRate: roomRate,
+      });
+
+      if (!debit.ok) {
+        setBusyAction(false);
+        setError(debit.error || 'Saldo insuficiente para entrar nesta sala.');
+        setShowWalletCta(Boolean(debit.insufficient));
+        return;
+      }
+
+      chargedBrl = debit.chargedBrl;
+      chargedAcct = debit.chargedAccountAmount;
+      if (debit.newBalanceCents !== null) {
+        onBalanceChanged(debit.newBalanceCents);
+      }
+    }
+
+    const { room, players, alreadyJoined, error: joinErr } = await joinF1Room({
+      roomId: targetRoom.id,
       userId: user.id,
       username: user.name || 'Piloto F1',
+      paidCurrency: accountCurrency,
+      paidAmount: chargedAcct,
+      paidBrl: chargedBrl,
+      fallbackRate: roomRate,
     });
 
-    setBusyAction(false);
     if (joinErr || !room) {
+      // Auto-refund if joining failed after debiting
+      if (chargedBrl > 0) {
+        const refund = await refundF1EntryStakeRpc({
+          email: user.email,
+          amountBrl: chargedBrl,
+        });
+        if (refund.newBalanceCents !== null) {
+          onBalanceChanged(refund.newBalanceCents);
+        } else {
+          onRefreshUser();
+        }
+      }
+      setBusyAction(false);
       setError(joinErr || 'Não foi possível entrar na sala.');
       void refreshOpenRooms(true);
       return;
     }
+
+    if (chargedBrl > 0 && alreadyJoined) {
+      // Safety rollback if a concurrent request already registered this player
+      const refund = await refundF1EntryStakeRpc({
+        email: user.email,
+        amountBrl: chargedBrl,
+      });
+      if (refund.newBalanceCents !== null) {
+        onBalanceChanged(refund.newBalanceCents);
+      } else {
+        onRefreshUser();
+      }
+    } else if (chargedBrl > 0 && !alreadyJoined) {
+      paidStakeByRoomRef.current.set(room.id, chargedBrl);
+    }
+
+    setBusyAction(false);
     setRoomPlayers(players);
     setActiveRoom(room);
   }
@@ -772,7 +1102,6 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
     );
     if (takenByOther) return;
 
-    // Optimistic update
     setRoomPlayers((prev) =>
       prev.map((p) => (p.user_id === user.id ? { ...p, color: colorId } : p)),
     );
@@ -814,36 +1143,62 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   async function handleLeaveRoom() {
     const leavingRoom = activeRoom;
     const currUser = user;
+    const myPlayerRow = currUser
+      ? roomPlayersRef.current.find((p) => p.user_id === currUser.id)
+      : undefined;
     setActiveRoom(null);
     setRoomPlayers([]);
     setRaceGridPlayers(null);
     setRaceStartAtMs(null);
     setPodiumStandings(null);
+    setPodiumPrize(null);
     setWinnerFinishMs(null);
+    setPayoutCreditedMsg(null);
     setSoloActive(false);
     setSoloFinishMs(null);
     autoStartTriggeredRef.current = null;
     finishClaimedRef.current = false;
 
     if (leavingRoom && currUser && leavingRoom.status === 'waiting') {
-      await leaveF1Room({ roomId: leavingRoom.id, userId: currUser.id });
+      const removed = await leaveF1Room({ roomId: leavingRoom.id, userId: currUser.id });
+      const fallbackPaidBrl =
+        typeof myPlayerRow?.paid_brl === 'number' && myPlayerRow.paid_brl > 0
+          ? myPlayerRow.paid_brl
+          : 0;
+      const paidBrl = paidStakeByRoomRef.current.get(leavingRoom.id) ?? fallbackPaidBrl;
+      paidStakeByRoomRef.current.delete(leavingRoom.id);
+
+      if (removed && paidBrl > 0 && currUser.email) {
+        const refund = await refundF1EntryStakeRpc({
+          email: currUser.email,
+          amountBrl: paidBrl,
+        });
+        if (refund.newBalanceCents !== null) {
+          onBalanceChanged(refund.newBalanceCents);
+        } else {
+          onRefreshUser();
+        }
+      }
     }
     void refreshOpenRooms(false);
   }
 
   function handleStartSolo() {
     setError(null);
+    setShowWalletCta(false);
     setActiveRoom(null);
     setRoomPlayers([]);
     setRaceGridPlayers(null);
     setPodiumStandings(null);
+    setPodiumPrize(null);
+    setPayoutCreditedMsg(null);
     setSoloFinishMs(null);
     setSoloActive(true);
     setSoloRunId((id) => id + 1);
   }
 
   // ============================================================================
-  // VIEW A: ACTIVE 3D RACE + LIVE 8-CAR TELEMETRY + SHARED PODIUM
+  // VIEW A: ACTIVE 3D RACE + LIVE 8-CAR TELEMETRY + SHARED GLOBAL PODIUM
   // ============================================================================
   if (isRacingView) {
     const isFinished = Boolean(activeRoom?.status === 'finished' || soloFinishMs !== null);
@@ -859,6 +1214,22 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
         : soloActive
           ? 'Rival IA (Treino)'
           : 'Líder';
+
+    const liveRacePrize =
+      !soloActive && activeRoom
+        ? computeF1PrizeBreakdown(
+            activeRoom.bet_amount,
+            activeRoom.bet_currency,
+            totalRacers,
+            activeRoom.exchange_rate,
+          )
+        : null;
+
+    const raceHudPrizeDisplay = liveRacePrize
+      ? accountCurrency === 'USD'
+        ? formatF1Usd(liveRacePrize.winnerPrizeUsd)
+        : formatF1Brl(liveRacePrize.winnerPrizeBrl)
+      : 'Treino Livre';
 
     const pMinimap = minimap.project(hud.playerX, hud.playerZ);
     const oMinimap = minimap.project(hud.opponentX, hud.opponentZ);
@@ -936,6 +1307,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
       (activeRoom?.status === 'finished'
         ? buildStandingsFromLatest(activeRoom.winner_id, winnerFinishMs)
         : []);
+    const resolvedPrize = podiumPrize || liveRacePrize;
     const firstPlace = resolvedStandings[0] || null;
     const secondPlace = resolvedStandings[1] || null;
     const thirdPlace = resolvedStandings[2] || null;
@@ -963,8 +1335,8 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
           position={hud.position}
           totalRacers={totalRacers}
           stageLabel={`Volta ${hud.lap}/${TOTAL_LAPS}`}
-          prizeDisplay={soloActive ? 'Treino Livre' : `${totalRacers} Pilotos`}
-          multiplierDisplay={soloActive ? 'SOLO' : 'LIVE GP'}
+          prizeDisplay={raceHudPrizeDisplay}
+          multiplierDisplay={soloActive ? 'SOLO' : `${totalRacers}P GP`}
           isRealMatch={!soloActive}
           myName={user?.name || 'Você'}
           oppName={leaderName}
@@ -1106,7 +1478,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
           </div>
         )}
 
-        {/* SHARED F1 GRAND PRIX PODIUM OVERLAY */}
+        {/* SHARED F1 GRAND PRIX GLOBAL PODIUM OVERLAY */}
         {isFinished && (
           <div className="absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-black/85 p-4 backdrop-blur-sm">
             <div className="w-full max-w-2xl rounded-2xl border border-[#FACC15]/40 bg-[#0D0D0F] p-5 text-center shadow-2xl sm:p-7">
@@ -1119,7 +1491,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
               </div>
 
               <div className="mt-2 font-mono text-[11px] font-bold tracking-[0.22em] text-[#FACC15] uppercase">
-                BANDEIRA QUADRICULADA · PÓDIO OFICIAL F1
+                BANDEIRA QUADRICULADA · PÓDIO GLOBAL F1
               </div>
               <h2 className="mt-1 font-display text-2xl font-black text-white uppercase sm:text-3xl">
                 {soloActive
@@ -1132,6 +1504,31 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                 <p className="mt-1 font-mono text-sm text-zinc-300">
                   Tempo total ({TOTAL_LAPS} voltas): {formatRaceTime(soloFinishMs)}
                 </p>
+              )}
+
+              {/* Global Prize Breakdown Card */}
+              {!soloActive && resolvedPrize && (
+                <div className="mt-4 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3">
+                  <div className="text-[10px] font-black tracking-wider text-emerald-300 uppercase">
+                    PRÊMIO TOTAL DO CAMPEÃO (1º LUGAR · {resolvedPrize.playerCount} PILOTOS)
+                  </div>
+                  <div className="mt-1 font-mono text-lg font-black text-white sm:text-xl">
+                    {formatF1Brl(resolvedPrize.winnerPrizeBrl)}{' '}
+                    <span className="text-zinc-500">/</span>{' '}
+                    <span className="text-emerald-300">
+                      {formatF1Usd(resolvedPrize.winnerPrizeUsd)}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-zinc-400">
+                    Conversão automática (1 USD = R$ {resolvedPrize.exchangeRate.toFixed(2).replace('.', ',')}) · Taxa ADM 10%
+                  </div>
+                  {iWon && payoutCreditedMsg && (
+                    <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/20 px-3 py-1 text-xs font-bold text-emerald-200">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>{payoutCreditedMsg}</span>
+                    </div>
+                  )}
+                </div>
               )}
 
               {/* 3-Step Visual Podium for Multiplayer */}
@@ -1294,13 +1691,24 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   }
 
   // ============================================================================
-  // VIEW B: ACTIVE WAITING ROOM (8-COLOR TEAM PICKER + READY + LIVE PLAYERS)
+  // VIEW B: ACTIVE WAITING ROOM (8-COLOR TEAM PICKER + GLOBAL PRIZE + READY)
   // ============================================================================
   if (activeRoom && activeRoom.status === 'waiting') {
     const me = roomPlayers.find((p) => p.user_id === user?.id) || null;
     const myColorId = me ? getF1TeamById(me.color).id : null;
     const readyCount = roomPlayers.filter((p) => p.is_ready).length;
     const maxPlayers = activeRoom.max_players || F1_MAX_PLAYERS;
+    const roomDualEntry = formatF1DualCurrency(
+      activeRoom.bet_amount,
+      activeRoom.bet_currency,
+      activeRoom.exchange_rate,
+    );
+    const livePot = computeF1PrizeBreakdown(
+      activeRoom.bet_amount,
+      activeRoom.bet_currency,
+      Math.max(2, roomPlayers.length),
+      activeRoom.exchange_rate,
+    );
 
     return (
       <section className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
@@ -1312,10 +1720,10 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
               className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs font-bold text-zinc-200 hover:bg-zinc-900"
             >
               <ArrowLeft className="h-4 w-4" />
-              <span>Sair da Sala</span>
+              <span>Sair &amp; Estornar</span>
             </button>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h1 className="font-display text-xl font-black tracking-wide text-white uppercase sm:text-2xl">
                   {activeRoom.name}
                 </h1>
@@ -1323,8 +1731,13 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                   {roomPlayers.length}/{maxPlayers} PILOTOS
                 </span>
               </div>
-              <p className="text-xs text-zinc-400">
-                Escolha sua equipe/cor e clique em Pronto. A largada inicia automaticamente quando todos estiverem prontos ou atingir 8/8.
+              <p className="mt-0.5 text-xs text-zinc-400">
+                Entrada Global:{' '}
+                <strong className="font-mono text-white">{roomDualEntry.combined}</strong> · Prêmio
+                1º Lugar ({Math.max(2, roomPlayers.length)}P):{' '}
+                <strong className="font-mono text-emerald-400">
+                  {formatF1Brl(livePot.winnerPrizeBrl)} / {formatF1Usd(livePot.winnerPrizeUsd)}
+                </strong>
               </p>
             </div>
           </div>
@@ -1493,9 +1906,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
             </div>
 
             <div className="mt-4 rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-[11px] leading-relaxed text-zinc-400">
-              {roomPlayers.length < 2
-                ? 'Aguardando pelo menos 2 pilotos na sala para iniciar a largada sincronizada.'
-                : 'Assim que todos clicarem em "Estou Pronto" (ou a sala atingir 8/8), as 5 luzes vermelhas da FIA acenderão para todos simultaneamente!'}
+              Prêmio acumulado convertido automaticamente para a moeda da conta do vencedor (1º lugar). Sair antes da largada estorna sua entrada automaticamente.
             </div>
           </div>
         </div>
@@ -1504,11 +1915,13 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   }
 
   // ============================================================================
-  // VIEW C: F1 MULTIPLAYER LOBBY (OPEN ROOMS LIST + CREATE 8-PLAYER ROOM)
+  // VIEW C: F1 GLOBAL MULTIPLAYER LOBBY (OPEN ROOMS + DUAL-CURRENCY CREATION)
   // ============================================================================
+  const quickBets = createCurrency === 'USD' ? F1_QUICK_BETS_USD : F1_QUICK_BETS_BRL;
+
   return (
     <section className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-4">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-4">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -1524,46 +1937,188 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
               <span className="text-[#FACC15]">8P</span>
             </h1>
             <p className="text-xs text-zinc-400">
-              Multiplayer em Tempo Real para até 8 pilotos • 8 Equipes Exclusivas • 5 Luzes FIA • DRS, ERS &amp; Pódio Oficial
+              Apostas Globais em R$ e $ • Até 8 pilotos simultâneos • Conversão automática na entrada e premiação
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleStartSolo}
-          className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-red-500/50 bg-red-600/20 px-4 py-2 text-xs font-black text-red-200 uppercase transition-colors hover:bg-red-600/30"
-        >
-          <Play className="h-4 w-4" />
-          <span>Treino Solo (IA)</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-[11px] font-semibold text-zinc-300">
+            <Globe className="h-3.5 w-3.5 text-[#FACC15]" />
+            <span>
+              1 USD ={' '}
+              <strong className="font-mono text-white">
+                R$ {liveBrlPerUsd.toFixed(2).replace('.', ',')}
+              </strong>
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleStartSolo}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-red-500/50 bg-red-600/20 px-4 py-2 text-xs font-black text-red-200 uppercase transition-colors hover:bg-red-600/30"
+          >
+            <Play className="h-4 w-4" />
+            <span>Treino Solo (IA)</span>
+          </button>
+        </div>
       </div>
 
       {error && (
-        <div className="mb-5 rounded-xl border border-red-500/40 bg-red-500/15 px-4 py-3 text-xs font-semibold text-red-200">
-          {error}
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/40 bg-red-500/15 px-4 py-3 text-xs font-semibold text-red-200">
+          <span>{error}</span>
+          {showWalletCta && (
+            <button
+              type="button"
+              onClick={onOpenWallet}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#FACC15] px-3 py-1.5 text-xs font-black text-black hover:bg-[#EAB308]"
+            >
+              <Wallet className="h-3.5 w-3.5" />
+              <span>Recarregar Carteira</span>
+            </button>
+          )}
         </div>
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Create New 8-Player Room */}
+        {/* Create New 8-Player Global Betting Room */}
         <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5 lg:col-span-5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-black text-white uppercase">Criar Nova Sala F1</h2>
             <span className="rounded-md bg-[#FACC15]/15 px-2 py-0.5 font-mono text-[11px] font-black text-[#FACC15]">
               ATÉ {F1_MAX_PLAYERS} PILOTOS
             </span>
           </div>
           <p className="mt-1 text-xs text-zinc-400">
-            Abra um grid oficial para até 8 jogadores simultâneos. Cada piloto escolhe uma das 8 equipes exclusivas.
+            Configure em Real (mín. {formatF1Brl(F1_MIN_BET_BRL)}) ou Dólar (mín.{' '}
+            {formatF1Usd(F1_MIN_BET_USD)}). Pilotos de qualquer país entram com conversão automática.
           </p>
 
           <form onSubmit={(e) => void handleCreateRoom(e)} className="mt-4 space-y-4">
+            {/* Base Currency Selector */}
             <div>
-              <label
-                htmlFor="f1-room-name"
-                className="block text-xs font-semibold text-zinc-300"
-              >
+              <span className="block text-xs font-semibold text-zinc-300">
+                Moeda Base da Sala
+              </span>
+              <div className="mt-1.5 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchCreateCurrency('BRL')}
+                  className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border text-xs font-black transition-colors ${
+                    createCurrency === 'BRL'
+                      ? 'border-[#FACC15] bg-[#FACC15] text-black'
+                      : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700'
+                  }`}
+                >
+                  <span>Real (R$) · Mín. R$ 3</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchCreateCurrency('USD')}
+                  className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border text-xs font-black transition-colors ${
+                    createCurrency === 'USD'
+                      ? 'border-[#FACC15] bg-[#FACC15] text-black'
+                      : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700'
+                  }`}
+                >
+                  <span>Dólar ($) · Mín. $ 5</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Quick Stake Buttons + Custom Input */}
+            <div>
+              <div className="flex items-center justify-between">
+                <label htmlFor="f1-bet-amount" className="text-xs font-semibold text-zinc-300">
+                  Valor de Entrada ({createCurrency === 'USD' ? 'Mín. $ 5.00' : 'Mín. R$ 3,00'})
+                </label>
+                <span className="font-mono text-[11px] font-bold text-[#FACC15]">
+                  {createDualPreview.combined}
+                </span>
+              </div>
+
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {quickBets.map((val) => {
+                  const selected = Math.abs(parsedCreateAmount - val) < 0.005;
+                  return (
+                    <button
+                      key={`${createCurrency}-${val}`}
+                      type="button"
+                      onClick={() => {
+                        setCreateBetInput(
+                          createCurrency === 'USD'
+                            ? val.toFixed(2)
+                            : val.toFixed(2).replace('.', ','),
+                        );
+                        setError(null);
+                        setShowWalletCta(false);
+                      }}
+                      className={`font-mono min-h-[34px] rounded-lg border px-2.5 text-xs font-bold transition-colors ${
+                        selected
+                          ? 'border-[#FACC15] bg-[#FACC15]/20 text-[#FACC15]'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-200 hover:border-zinc-600'
+                      }`}
+                    >
+                      {createCurrency === 'USD' ? `$ ${val}` : `R$ ${val}`}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="relative mt-2">
+                <span className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 font-mono text-sm font-black text-[#FACC15]">
+                  {createCurrency === 'USD' ? '$' : 'R$'}
+                </span>
+                <input
+                  id="f1-bet-amount"
+                  type="text"
+                  inputMode="decimal"
+                  value={createBetInput}
+                  onChange={(e) => {
+                    setCreateBetInput(e.target.value);
+                    setError(null);
+                    setShowWalletCta(false);
+                  }}
+                  placeholder={createCurrency === 'USD' ? '5.00' : '3,00'}
+                  className={`font-mono w-full rounded-xl border bg-zinc-950 py-2.5 pr-4 pl-11 text-base font-black text-white focus:outline-none ${
+                    !createValidation.valid
+                      ? 'border-red-500/70 focus:border-red-400'
+                      : 'border-zinc-800 focus:border-[#FACC15]'
+                  }`}
+                />
+              </div>
+              {!createValidation.valid && (
+                <p className="mt-1 text-[11px] font-medium text-red-400">
+                  {createValidation.error}
+                </p>
+              )}
+            </div>
+
+            {/* Dual-Currency Conversion & Prize Summary */}
+            <div className="space-y-1.5 rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-400">Entrada (duas moedas):</span>
+                <span className="font-mono font-black text-white">
+                  {createDualPreview.combined}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-400">Desconto na sua conta ({accountCurrency}):</span>
+                <span className="font-mono font-bold text-[#FACC15]">
+                  {formatF1Currency(createAccountDebitPreview, accountCurrency)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-t border-zinc-800/80 pt-1.5">
+                <span className="text-zinc-400">Prêmio 1º lugar (grid 8/8):</span>
+                <span className="font-mono font-black text-emerald-400">
+                  {formatF1Brl(createFullGridPrizePreview.winnerPrizeBrl)} /{' '}
+                  {formatF1Usd(createFullGridPrizePreview.winnerPrizeUsd)}
+                </span>
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="f1-room-name" className="block text-xs font-semibold text-zinc-300">
                 Nome do Grande Prêmio (opcional)
               </label>
               <input
@@ -1572,61 +2127,58 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                 maxLength={40}
                 value={newRoomName}
                 onChange={(e) => setNewRoomName(e.target.value)}
-                placeholder="Ex: GP de Interlagos · Noturno"
+                placeholder="Ex: GP Global Interlagos"
                 className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm font-semibold text-white placeholder:text-zinc-600 focus:border-[#FACC15] focus:outline-none"
               />
             </div>
 
-            <div className="grid grid-cols-4 gap-1.5">
-              {F1_TEAMS.map((t) => (
-                <div
-                  key={t.id}
-                  className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5"
-                >
-                  <span
-                    className="h-2.5 w-2.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: t.hex }}
-                  />
-                  <span className="font-mono text-[10px] font-bold text-zinc-300">
-                    {t.shortCode}
-                  </span>
-                </div>
-              ))}
-            </div>
-
             <button
               type="submit"
-              disabled={busyAction}
+              disabled={busyAction || !createValidation.valid}
               className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#FACC15] px-4 py-3 text-sm font-black text-black uppercase transition-colors hover:bg-[#EAB308] disabled:opacity-60"
             >
               <Plus className="h-4 w-4" />
-              <span>{busyAction ? 'Criando Sala...' : 'Criar Sala F1 (Limite 8)'}</span>
+              <span>
+                {busyAction
+                  ? 'Criando Sala...'
+                  : `Criar Sala (${createDualPreview.primary})`}
+              </span>
             </button>
           </form>
         </div>
 
-        {/* Open Rooms List (Realtime) */}
+        {/* Open Rooms List (Realtime + Dual Currency Display) */}
         <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5 lg:col-span-7">
-          <div className="mb-4 flex items-center justify-between gap-2">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Users className="h-4 w-4 text-[#FACC15]" />
               <h2 className="text-base font-black text-white uppercase">
-                Salas Abertas ({openRooms.length})
+                Salas Abertas Globais ({openRooms.length})
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={() => void refreshOpenRooms(false)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-bold text-zinc-300 hover:border-zinc-700 hover:text-white"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loadingRooms ? 'animate-spin' : ''}`} />
-              <span>Atualizar</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {user && (
+                <span className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] font-bold text-zinc-300">
+                  Saldo:{' '}
+                  <strong className="text-[#FACC15]">
+                    {formatF1Currency(myBalanceInAccountCurrency, accountCurrency)}
+                  </strong>
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => void refreshOpenRooms(false)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-bold text-zinc-300 hover:border-zinc-700 hover:text-white"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingRooms ? 'animate-spin' : ''}`} />
+                <span>Atualizar</span>
+              </button>
+            </div>
           </div>
 
           {loadingRooms ? (
             <div className="rounded-xl border border-zinc-800 bg-zinc-950 py-10 text-center text-xs text-zinc-400">
-              Carregando salas abertas de Fórmula 1...
+              Carregando salas globais de Fórmula 1...
             </div>
           ) : openRooms.length === 0 ? (
             <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/60 px-4 py-10 text-center">
@@ -1635,7 +2187,8 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                 Nenhuma sala aberta no momento
               </p>
               <p className="mt-1 text-xs text-zinc-500">
-                Crie uma nova sala ao lado para abrir o grid de até 8 pilotos ou corra no Treino Solo.
+                Crie uma sala em R$ (mín. {formatF1Brl(getF1MinBet('BRL'))}) ou $ (mín.{' '}
+                {formatF1Usd(getF1MinBet('USD'))}) para correr com até 8 pilotos do mundo todo.
               </p>
             </div>
           ) : (
@@ -1645,13 +2198,28 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                 const max = r.max_players || F1_MAX_PLAYERS;
                 const isFull = count >= max;
                 const pct = Math.min(100, Math.round((count / max) * 100));
+                const roomRate = sanitizeF1Rate(r.exchange_rate || liveBrlPerUsd);
+                const dualEntry = formatF1DualCurrency(r.bet_amount, r.bet_currency, roomRate);
+                const myDebit = convertF1Amount(
+                  r.bet_amount,
+                  r.bet_currency,
+                  accountCurrency,
+                  roomRate,
+                );
+                const fullPrize = computeF1PrizeBreakdown(
+                  r.bet_amount,
+                  r.bet_currency,
+                  max,
+                  roomRate,
+                );
+                const isCrossCurrency = r.bet_currency !== accountCurrency;
 
                 return (
                   <div
                     key={r.id}
                     className="flex flex-col justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-4 sm:flex-row sm:items-center"
                   >
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate text-sm font-black text-white">{r.name}</span>
                         <span
@@ -1664,7 +2232,29 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                           {count}/{max} jogadores
                         </span>
                       </div>
-                      <div className="mt-2 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-zinc-800">
+
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                        <span className="inline-flex items-center gap-1 font-mono font-bold text-[#FACC15]">
+                          <Coins className="h-3.5 w-3.5" />
+                          Entrada: {dualEntry.combined}
+                        </span>
+                        <span className="font-mono text-[11px] text-emerald-400">
+                          Prêmio 8P: {formatF1Brl(fullPrize.winnerPrizeBrl)} /{' '}
+                          {formatF1Usd(fullPrize.winnerPrizeUsd)}
+                        </span>
+                      </div>
+
+                      {isCrossCurrency && (
+                        <div className="text-[11px] text-sky-300">
+                          Pagamento cruzado automático: desconta{' '}
+                          <strong className="font-mono">
+                            {formatF1Currency(myDebit, accountCurrency)}
+                          </strong>{' '}
+                          do seu saldo em {accountCurrency}.
+                        </div>
+                      )}
+
+                      <div className="h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-zinc-800">
                         <div
                           className="h-full rounded-full bg-gradient-to-r from-[#FACC15] to-red-500 transition-all"
                           style={{ width: `${pct}%` }}
@@ -1675,11 +2265,15 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                     <button
                       type="button"
                       disabled={busyAction || isFull}
-                      onClick={() => void handleJoinRoom(r.id)}
-                      className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#FACC15] px-5 py-2 text-xs font-black text-black uppercase transition-colors hover:bg-[#EAB308] disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
+                      onClick={() => void handleJoinRoom(r)}
+                      className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#FACC15] px-5 py-2 text-xs font-black text-black uppercase transition-colors hover:bg-[#EAB308] disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
                     >
                       <Play className="h-3.5 w-3.5" />
-                      <span>{isFull ? 'Lotada' : 'Entrar'}</span>
+                      <span>
+                        {isFull
+                          ? 'Lotada'
+                          : `Entrar (${formatF1Currency(myDebit, accountCurrency)})`}
+                      </span>
                     </button>
                   </div>
                 );

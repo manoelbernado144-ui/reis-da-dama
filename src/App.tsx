@@ -1016,6 +1016,19 @@ const AppShell: React.FC<AppShellProps> = ({
                   setPlayMode('hub');
                 }}
                 onRequireLogin={requireLogin}
+                onOpenWallet={() => openWallet('deposit')}
+                onBalanceChanged={(newBalanceCents) =>
+                  setUser((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          balanceCents: newBalanceCents,
+                          saldoFichas: Math.round(newBalanceCents / 100),
+                        }
+                      : prev,
+                  )
+                }
+                onRefreshUser={refreshUser}
               />
             )}
 
