@@ -6,8 +6,21 @@ function readViteEnv(raw: unknown): string {
   return raw.trim().replace(/^["']|["']$/g, '').trim();
 }
 
-export const SUPABASE_URL = readViteEnv(import.meta.env.VITE_SUPABASE_URL);
-export const SUPABASE_ANON_KEY = readViteEnv(import.meta.env.VITE_SUPABASE_ANON_KEY);
+function normalizeSupabaseBaseUrl(rawUrl: string): string {
+  return rawUrl
+    .trim()
+    .replace(/\/rest\/v1\/?$/i, '')
+    .replace(/\/+$/, '');
+}
+
+const DEFAULT_SUPABASE_URL = 'https://iprwsdaoioolygztjdzb.supabase.co';
+const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_E1ioZsxDWCfpuoZyNMBGow_72plnanH';
+
+export const SUPABASE_URL = normalizeSupabaseBaseUrl(
+  readViteEnv(import.meta.env.VITE_SUPABASE_URL) || DEFAULT_SUPABASE_URL,
+);
+export const SUPABASE_ANON_KEY =
+  readViteEnv(import.meta.env.VITE_SUPABASE_ANON_KEY) || DEFAULT_SUPABASE_PUBLISHABLE_KEY;
 
 export const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
@@ -19,17 +32,13 @@ export function getSupabaseConfigError(): string | null {
   return `Variável(is) de ambiente ausente(s) no front-end: ${missing.join(' e ')}. Configure nas Secrets/Env e recarregue.`;
 }
 
-export const supabase: SupabaseClient = createClient(
-  SUPABASE_URL || 'https://placeholder.supabase.co',
-  SUPABASE_ANON_KEY || 'missing-vite-supabase-anon-key',
-  {
-    auth: {
-      persistSession: true,
-      autoRefreshToken: true,
-      detectSessionInUrl: true,
-    },
+export const supabase: SupabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+  auth: {
+    persistSession: true,
+    autoRefreshToken: true,
+    detectSessionInUrl: true,
   },
-);
+});
 
 export function formatSupabaseAuthError(err: unknown): string {
   if (!err) return 'Erro desconhecido no Supabase Auth.';
