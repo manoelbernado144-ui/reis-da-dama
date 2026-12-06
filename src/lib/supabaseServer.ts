@@ -3372,6 +3372,14 @@ export async function invokeSupabaseCriarPix(input: {
   valor: number;
   fichas: number;
 }): Promise<CriarPixEdgeResult> {
+  const MIN_PIX_VALOR = 2;
+  if (!Number.isFinite(input.valor) || input.valor < MIN_PIX_VALOR) {
+    return {
+      ok: false,
+      error: 'Valor mínimo para depósito via Pix é R$ 2,00.',
+    };
+  }
+
   const rawBaseUrl = getSupabaseUrl().trim();
   const baseUrl =
     rawBaseUrl && !/^https?:\/\/supabase\.co\/?$/i.test(rawBaseUrl)

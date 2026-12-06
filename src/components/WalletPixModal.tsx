@@ -68,7 +68,7 @@ interface WalletPixModalProps {
   onPixCredited?: (message: string, updatedUser: User) => void;
 }
 
-const PIX_QUICK_DEPOSITS_CENTS = [500, 1000, 2500, 5000, 10000];
+const PIX_QUICK_DEPOSITS_CENTS = [200, 500, 1000, 2500, 5000, 10000];
 const PAYPAL_QUICK_DEPOSITS_CENTS = [200, 500, 1000, 2500, 5000];
 const PIX_MIN_CENTS = 200; // R$ 2,00
 const PIX_MAX_CENTS = 500_000; // R$ 5.000,00
@@ -195,6 +195,9 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
   const depositMaxCents = depositMethod === 'paypal' ? PAYPAL_MAX_CENTS : PIX_MAX_CENTS;
   const quickDeposits =
     depositMethod === 'paypal' ? PAYPAL_QUICK_DEPOSITS_CENTS : PIX_QUICK_DEPOSITS_CENTS;
+  const parsedDepositCents = parseMoneyInputToCents(depositInput);
+  const isDepositBelowMin = depositInput.trim().length > 0 && parsedDepositCents < depositMinCents;
+  const isDepositAboveMax = parsedDepositCents > depositMaxCents;
 
   const [withdrawMethod, setWithdrawMethod] = useState<PaymentMethod>(isBrazil ? 'pix' : 'paypal');
   const [withdrawInput, setWithdrawInput] = useState(isBrazil ? '10,00' : '10.00');
@@ -620,8 +623,8 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
       return;
     }
     const amountCents = parseMoneyInputToCents(depositInput);
-    if (amountCents < PIX_MIN_CENTS) {
-      setError('Valor mínimo R$ 2,00.');
+    if (!Number.isFinite(amountCents) || amountCents < PIX_MIN_CENTS) {
+      setError('Valor mínimo para depósito via Pix é R$ 2,00.');
       return;
     }
     if (amountCents > PIX_MAX_CENTS) {
@@ -1329,21 +1332,28 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
                   {t('wallet.quickValues')} ({depositMethod === 'paypal' ? 'Dólar · US$' : 'Real · R$'})
                 </div>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {quickDeposits.map((cents) => (
-                    <button
-                      key={`${depositMethod}-${cents}`}
-                      type="button"
-                      onClick={() => {
-                        setDepositInput(centsToInputStr(cents, depositCurrency));
-                        setActiveDeposit(null);
-                        setQrDataUrl(null);
-                        setError(null);
-                      }}
-                      className="font-mono-num min-h-[38px] rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs font-semibold text-white hover:border-[#FACC15] hover:text-[#FACC15]"
-                    >
-                      {formatQuickDepositButtonLabel(cents, depositMethod)}
-                    </button>
-                  ))}
+                  {quickDeposits.map((cents) => {
+                    const isSelected = parsedDepositCents === cents;
+                    return (
+                      <button
+                        key={`${depositMethod}-${cents}`}
+                        type="button"
+                        onClick={() => {
+                          setDepositInput(centsToInputStr(cents, depositCurrency));
+                          setActiveDeposit(null);
+                          setQrDataUrl(null);
+                          setError(null);
+                        }}
+                        className={`font-mono-num min-h-[38px] rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                          isSelected
+                            ? 'border-[#FACC15] bg-[#FACC15]/15 text-[#FACC15]'
+                            : 'border-zinc-800 bg-zinc-950 text-white hover:border-[#FACC15] hover:text-[#FACC15]'
+                        }`}
+                      >
+                        {formatQuickDepositButtonLabel(cents, depositMethod)}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1366,17 +1376,30 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
                       setDepositInput(e.target.value);
                       setActiveDeposit(null);
                       setQrDataUrl(null);
+                      setError(null);
                     }}
-                    placeholder={depositMethod === 'paypal' ? '2.00' : '10,00'}
-                    className="font-mono-num w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2.5 pr-4 pl-12 text-base font-bold text-white focus:border-[#FACC15] focus:outline-none"
+                    placeholder={depositMethod === 'paypal' ? '2.00' : '2,00'}
+                    aria-invalid={isDepositBelowMin || isDepositAboveMax}
+                    className={`font-mono-num w-full rounded-lg border bg-zinc-950 py-2.5 pr-4 pl-12 text-base font-bold text-white focus:outline-none ${
+                      isDepositBelowMin || isDepositAboveMax
+                        ? 'border-red-500/70 focus:border-red-400'
+                        : 'border-zinc-800 focus:border-[#FACC15]'
+                    }`}
                   />
                 </div>
+                {isDepositBelowMin && (
+                  <p className="mt-1.5 text-[11px] font-medium text-red-400">
+                    {depositMethod === 'paypal'
+                      ? 'Valor mínimo para depósito via PayPal é US$ 2.00.'
+                      : 'Valor mínimo para depósito via Pix é R$ 2,00.'}
+                  </p>
+                )}
               </div>
 
               <button
                 type={depositMethod === 'pix' ? 'button' : 'submit'}
                 onClick={depositMethod === 'pix' ? () => void handleGeneratePixClick() : undefined}
-                disabled={loading}
+                disabled={loading || isDepositBelowMin || isDepositAboveMax}
                 className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#FACC15] px-4 py-2.5 text-sm font-bold text-black hover:bg-[#EAB308] disabled:opacity-60"
               >
                 {depositMethod === 'pix' ? <QrCode className="h-4 w-4" /> : <CreditCard className="h-4 w-4" />}

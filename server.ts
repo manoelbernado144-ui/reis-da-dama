@@ -4336,11 +4336,11 @@ async function startServer() {
     }
 
     const valorSelecionado = Number((brlCents / 100).toFixed(2));
-    if (!Number.isFinite(valorSelecionado) || valorSelecionado <= 0) {
+    if (!Number.isFinite(valorSelecionado) || valorSelecionado < 2) {
       res.status(400).json({
-        error: `Valor inválido (${String(valorSelecionado)}).`,
-        message: 'valor deve ser um número válido com até 2 casas decimais.',
-        cause: [{ code: 'INVALID_AMOUNT', description: `brlCents=${brlCents}` }],
+        error: 'Valor mínimo para depósito via Pix é R$ 2,00.',
+        message: 'valor deve ser no mínimo R$ 2,00 com até 2 casas decimais.',
+        cause: [{ code: 'MIN_PIX_AMOUNT', description: `brlCents=${brlCents}` }],
       });
       return;
     }
