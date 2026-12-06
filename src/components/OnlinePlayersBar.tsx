@@ -46,15 +46,22 @@ export const OnlinePlayersBar: React.FC<OnlinePlayersBarProps> = ({ compact = fa
                 <span>{t('online.zeroState')}</span>
               </span>
             ) : (
-              <span className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-extrabold text-emerald-300">
-                <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-400" />
-                <span>🟢 {t('online.countLabel', { count: onlineCount })}</span>
+              <span className="inline-flex items-center gap-2 rounded-lg border border-[#22c55e]/40 bg-[#22c55e]/10 px-3 py-1.5 text-xs font-extrabold text-[#22c55e]">
+                <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#22c55e]" />
+                <span>{onlineCount} online</span>
               </span>
             )}
             <span className="hidden text-xs text-zinc-400 sm:inline">{t('online.subtitle')}</span>
           </div>
-          <div className="flex items-center gap-1.5 text-xs text-zinc-400">
-            <Users className="h-3.5 w-3.5 text-[#FACC15]" />
+          <div
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors ${
+              onlineCount > 0
+                ? 'border-[#22c55e]/40 bg-[#22c55e]/10 text-[#22c55e]'
+                : 'border-zinc-800 bg-zinc-900/70 text-zinc-400'
+            }`}
+            title={`${onlineCount} online`}
+          >
+            <Users className={`h-3.5 w-3.5 ${onlineCount > 0 ? 'text-[#22c55e]' : 'text-[#FACC15]'}`} />
             <span className="font-mono-num">{onlineCount}</span>
           </div>
         </div>
@@ -73,7 +80,7 @@ export const OnlinePlayersBar: React.FC<OnlinePlayersBarProps> = ({ compact = fa
               return (
                 <div
                   key={player.id}
-                  className="flex w-52 shrink-0 flex-col justify-between rounded-xl border border-zinc-800 bg-zinc-950 p-3 transition-colors hover:border-[#FACC15]/50"
+                  className="flex w-52 shrink-0 flex-col justify-between rounded-xl border border-zinc-800 bg-zinc-950 p-3 transition-colors hover:border-[#22c55e]/50"
                 >
                   <div className="flex items-center gap-2.5">
                     <div className="relative shrink-0">
@@ -83,7 +90,7 @@ export const OnlinePlayersBar: React.FC<OnlinePlayersBarProps> = ({ compact = fa
                         className="h-11 w-11 rounded-full object-cover ring-2 ring-zinc-800"
                       />
                       <span
-                        className="absolute right-0 bottom-0 h-3 w-3 rounded-full bg-emerald-400 ring-2 ring-zinc-950"
+                        className="absolute right-0 bottom-0 h-3 w-3 rounded-full bg-[#22c55e] ring-2 ring-zinc-950"
                         title="Online"
                       />
                     </div>
@@ -91,6 +98,10 @@ export const OnlinePlayersBar: React.FC<OnlinePlayersBarProps> = ({ compact = fa
                       <div className="flex items-center gap-1.5">
                         <span className="truncate text-xs font-bold text-white">{player.name}</span>
                         <span className="shrink-0 text-sm leading-none">{player.countryFlag}</span>
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold text-[#22c55e]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+                        <span>Online</span>
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
                         <PlayerBadge tier={player.badge} size="xs" />

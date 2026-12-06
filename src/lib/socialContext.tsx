@@ -18,6 +18,7 @@ import type {
   UserBanInfo,
 } from '../types';
 import { formatGameNameByLang, useI18n } from './i18n';
+import { isSupabaseConfigured, supabase } from './supabase';
 import {
   detectMessageLanguage,
   getLangMeta,
@@ -115,6 +116,48 @@ function makeUserAvatar(name: string): string {
   return makePlayerAvatar(initials, '#ca8a04', '#713f12', '#FACC15');
 }
 
+interface SupabasePresenceEntry {
+  presence_ref?: string;
+  user_id?: string;
+  nome?: string;
+  name?: string;
+  email?: string;
+  avatar?: string | null;
+  countryCode?: string;
+  lang?: LangCode;
+  badge?: 'ouro' | 'prata' | 'bronze';
+  wins?: number;
+  online_at?: string;
+}
+
+function mapPresenceEntry(
+  fallbackKey: string,
+  entry: SupabasePresenceEntry,
+): OnlinePlayer | null {
+  const userId = (entry.user_id || fallbackKey || '').trim();
+  if (!userId) return null;
+  const rawName = (entry.nome || entry.name || entry.email || '').trim();
+  const displayName = rawName || 'Jogador';
+  const rawLang = entry.lang;
+  const pLang: LangCode = isValidLangCode(rawLang) ? rawLang : 'pt';
+  const meta = getLangMeta(pLang);
+  const customAvatar =
+    typeof entry.avatar === 'string' && entry.avatar.trim() ? entry.avatar.trim() : null;
+  return {
+    id: userId,
+    name: displayName,
+    countryCode: entry.countryCode || 'BR',
+    countryFlag: meta.flag,
+    lang: pLang,
+    avatarUrl: customAvatar || makeUserAvatar(displayName),
+    hasCustomAvatar: Boolean(customAvatar),
+    badge: entry.badge || 'bronze',
+    online: true,
+    wins: typeof entry.wins === 'number' && Number.isFinite(entry.wins) ? entry.wins : 0,
+    isRealUser: true,
+  };
+}
+
 function mapServerPlayer(u: ServerPresencePlayer): OnlinePlayer {
   const rawLang = u.lang || u.preferredLanguage;
   const pLang: LangCode = isValidLangCode(rawLang) ? rawLang : 'pt';
@@ -180,7 +223,9 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
 }) => {
   const { lang, t } = useI18n();
   const [wsConnected, setWsConnected] = useState(false);
-  const [realOnlineUsers, setRealOnlineUsers] = useState<OnlinePlayer[]>([]);
+  const [wsOnlineUsers, setWsOnlineUsers] = useState<OnlinePlayer[]>([]);
+  const [presenceOnlineUsers, setPresenceOnlineUsers] = useState<OnlinePlayer[]>([]);
+  const [presenceSubscribed, setPresenceSubscribed] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [typingUsers, setTypingUsers] = useState<Array<{ userId: string; userName: string }>>([]);
   const [notifications, setNotifications] = useState<SocialNotification[]>([]);
@@ -188,6 +233,10 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
   const [toastText, setToastText] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const presenceChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+  const presencePayloadRef = useRef<SupabasePresenceEntry | null>(null);
+  const presenceInitialSyncDoneRef = useRef(false);
+  const knownPresenceIdsRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<number | null>(null);
   const typingTimeoutsRef = useRef<Map<string, number>>(new Map());
 
@@ -256,7 +305,164 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
       });
   }, []);
 
-  // Real-time WebSocket connection for real player presence, typing, chat, and invites
+  // Keep latest presence metadata ready for initial track & profile updates
+  useEffect(() => {
+    if (!user?.id) {
+      presencePayloadRef.current = null;
+      return;
+    }
+    const payload: SupabasePresenceEntry = {
+      user_id: user.id,
+      nome: (user.name || user.email || 'Jogador').trim(),
+      email: user.email || '',
+      avatar: typeof user.avatarUrl === 'string' ? user.avatarUrl.trim() : '',
+      countryCode: user.countryCode || 'BR',
+      lang,
+      wins: user.wins || 0,
+      badge: user.badge || 'bronze',
+      online_at: new Date().toISOString(),
+    };
+    presencePayloadRef.current = payload;
+    if (presenceSubscribed && presenceChannelRef.current) {
+      void presenceChannelRef.current.track(payload);
+    }
+  }, [
+    presenceSubscribed,
+    user?.id,
+    user?.name,
+    user?.email,
+    user?.avatarUrl,
+    user?.countryCode,
+    user?.wins,
+    user?.badge,
+    lang,
+  ]);
+
+  // Supabase Realtime Presence on channel 'sala-online'
+  // Tracks authenticated user (user_id, nome, avatar), auto-removes on leave/disconnect/logout,
+  // and deduplicates multiple browser tabs by user_id without touching the database.
+  useEffect(() => {
+    if (!isSupabaseConfigured || !user?.id) {
+      presenceChannelRef.current = null;
+      setPresenceOnlineUsers([]);
+      setPresenceSubscribed(false);
+      presenceInitialSyncDoneRef.current = false;
+      knownPresenceIdsRef.current = new Set();
+      return;
+    }
+
+    const currentId = user.id;
+    presenceInitialSyncDoneRef.current = false;
+    knownPresenceIdsRef.current = new Set();
+
+    const channel = supabase.channel('sala-online', {
+      config: {
+        presence: {
+          key: currentId,
+        },
+      },
+    });
+    presenceChannelRef.current = channel;
+
+    const syncFromPresenceState = () => {
+      const state = channel.presenceState<SupabasePresenceEntry>();
+      const deduped = new Map<string, OnlinePlayer>();
+
+      for (const [presenceKey, metas] of Object.entries(state)) {
+        if (!Array.isArray(metas) || metas.length === 0) continue;
+        // Deduplicate multiple browser tabs sharing the same user_id
+        for (const meta of metas) {
+          const mapped = mapPresenceEntry(presenceKey, meta || {});
+          if (!mapped) continue;
+          const prev = deduped.get(mapped.id);
+          if (!prev || (!prev.hasCustomAvatar && mapped.hasCustomAvatar)) {
+            deduped.set(mapped.id, mapped);
+          }
+        }
+      }
+
+      const list = Array.from(deduped.values()).sort((a, b) => {
+        if (a.id === currentId) return -1;
+        if (b.id === currentId) return 1;
+        return a.name.localeCompare(b.name, 'pt-BR');
+      });
+
+      const nextIds = new Set(list.map((p) => p.id));
+      if (presenceInitialSyncDoneRef.current) {
+        for (const p of list) {
+          if (p.id !== currentId && !knownPresenceIdsRef.current.has(p.id)) {
+            setNotifications((prev) => [
+              {
+                id: `notif-online-${p.id}-${Date.now()}`,
+                kind: 'online',
+                fromUserId: p.id,
+                fromUserName: p.name,
+                fromCountryFlag: p.countryFlag,
+                fromLang: p.lang,
+                createdAt: new Date().toISOString(),
+                read: false,
+              },
+              ...prev.slice(0, 29),
+            ]);
+          }
+        }
+      } else if (list.length > 0) {
+        presenceInitialSyncDoneRef.current = true;
+      }
+
+      knownPresenceIdsRef.current = nextIds;
+      setPresenceOnlineUsers(list);
+    };
+
+    channel
+      .on('presence', { event: 'sync' }, () => {
+        syncFromPresenceState();
+      })
+      .on('presence', { event: 'join' }, () => {
+        syncFromPresenceState();
+      })
+      .on('presence', { event: 'leave' }, () => {
+        syncFromPresenceState();
+      })
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          setPresenceSubscribed(true);
+          const payload = presencePayloadRef.current || {
+            user_id: currentId,
+            nome: (user.name || user.email || 'Jogador').trim(),
+            email: user.email || '',
+            avatar: typeof user.avatarUrl === 'string' ? user.avatarUrl.trim() : '',
+            countryCode: user.countryCode || 'BR',
+            lang,
+            wins: user.wins || 0,
+            badge: user.badge || 'bronze',
+            online_at: new Date().toISOString(),
+          };
+          void channel.track(payload);
+        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          setPresenceSubscribed(false);
+        }
+      });
+
+    const handlePageExit = () => {
+      void channel.untrack();
+    };
+    window.addEventListener('beforeunload', handlePageExit);
+    window.addEventListener('pagehide', handlePageExit);
+
+    return () => {
+      window.removeEventListener('beforeunload', handlePageExit);
+      window.removeEventListener('pagehide', handlePageExit);
+      if (presenceChannelRef.current === channel) {
+        presenceChannelRef.current = null;
+      }
+      setPresenceSubscribed(false);
+      void channel.untrack().catch(() => {});
+      void supabase.removeChannel(channel);
+    };
+  }, [user?.id]);
+
+  // Real-time WebSocket connection for typing, chat, invites, and fallback presence
   useEffect(() => {
     let closedByCleanup = false;
     let reconnectTimer: number | null = null;
@@ -345,14 +551,14 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
           }
 
           if (data.type === 'presence:sync' && Array.isArray(data.players)) {
-            setRealOnlineUsers(data.players.map(mapServerPlayer));
+            setWsOnlineUsers(data.players.map(mapServerPlayer));
             return;
           }
 
           if (data.type === 'presence:joined' && data.player) {
             const joined = mapServerPlayer(data.player);
             if (joined.id === user?.id) return;
-            setRealOnlineUsers((prev) => {
+            setWsOnlineUsers((prev) => {
               if (prev.some((x) => x.id === joined.id)) return prev;
               return [joined, ...prev];
             });
@@ -480,6 +686,15 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
       }
     };
   }, [token, user?.id, onBanned, onBalanceCredited, setUserTyping, showToast, t]);
+
+  // Prefer Supabase Realtime Presence ('sala-online') as the primary real-time source;
+  // fall back to WebSocket presence only when Supabase is not configured.
+  const realOnlineUsers = useMemo<OnlinePlayer[]>(() => {
+    if (isSupabaseConfigured && (presenceSubscribed || presenceOnlineUsers.length > 0)) {
+      return presenceOnlineUsers;
+    }
+    return wsOnlineUsers;
+  }, [presenceSubscribed, presenceOnlineUsers, wsOnlineUsers]);
 
   const onlineUserIds = useMemo(
     () => new Set(realOnlineUsers.map((u) => u.id)),
