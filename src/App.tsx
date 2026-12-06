@@ -136,7 +136,6 @@ function clearStoredPlayerSession(): void {
 }
 
 const HERO_IMG = '/assets/aistudio/image_b19f9cea_a70cef6a.jpg';
-const BANNER_DAMA_XADREZ_IMG = '/assets/aistudio/image_71d8674d_3040ef71.jpg';
 const MODE_DAMA_IMG = '/src/assets/images/mode_dama_board_1795996056314.jpg';
 const MODE_VELHA_IMG = '/src/assets/images/mode_velha_board_1796054739530.jpg';
 const MODE_XADREZ_IMG = '/src/assets/images/mode_xadrez_board_1796054740009.jpg';
@@ -725,56 +724,8 @@ const AppShell: React.FC<AppShellProps> = ({
             {/* Online Players List on Início screen */}
             <OnlinePlayersBar />
 
-            {/* Featured Xadrez Visual Banner */}
-            <section className="mx-auto max-w-7xl px-4 pt-6 sm:px-6">
-              <div className="relative overflow-hidden rounded-xl border border-[#FACC15]/30 bg-[#0a0a0a] shadow-2xl">
-                <div className="relative aspect-[16/9] w-full max-h-[420px] bg-[#121212] sm:aspect-[21/9]">
-                  {!failedImages.damaXadrezBanner ? (
-                    <img
-                      src={BANNER_DAMA_XADREZ_IMG}
-                      alt="Tabuleiro de Xadrez com Rei dourado em destaque"
-                      referrerPolicy="no-referrer"
-                      onError={() => markImageFailed('damaXadrezBanner')}
-                      className="h-full w-full object-cover object-right"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#0a0a0a] via-[#121212] to-[#1c1608] text-[#FACC15]">
-                      <Trophy className="h-14 w-14 opacity-90" />
-                      <span className="font-display mt-2 text-2xl font-extrabold tracking-wide uppercase">
-                        Reis do Tabuleiro
-                      </span>
-                    </div>
-                  )}
-                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0a0a0a]/90 via-[#0a0a0a]/25 to-transparent" />
-                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0a0a0a]/70 via-transparent to-transparent" />
-                  <div className="pointer-events-none absolute inset-0 ring-1 ring-inset ring-[#FACC15]/15" />
-
-                  <div className="absolute inset-x-0 bottom-0 flex flex-wrap items-end justify-between gap-3 p-4 pr-16 sm:p-6 sm:pr-20">
-                    <div className="min-w-0">
-                      <p className="text-xs font-medium text-[#FACC15]">
-                        Arena Oficial · Xadrez
-                      </p>
-                      <h2 className="font-display mt-0.5 text-2xl leading-tight font-extrabold tracking-wide text-white uppercase sm:text-3xl">
-                        Reis do Tabuleiro
-                      </h2>
-                    </div>
-
-                    <div className="flex items-center">
-                      <button
-                        type="button"
-                        onClick={() => openGameMode('xadrez')}
-                        className="min-h-[42px] shrink-0 rounded-lg bg-[#FACC15] px-5 py-2.5 text-xs font-extrabold tracking-wide text-black whitespace-nowrap uppercase transition-colors hover:bg-[#EAB308]"
-                      >
-                        JOGAR XADREZ
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </section>
-
             {/* Games Showcase */}
-            <section className="mx-auto max-w-7xl px-4 py-12 sm:px-6">
+            <section className="mx-auto max-w-7xl px-4 pt-8 pb-12 sm:px-6">
               <div>
                 <h2 className="font-display text-3xl font-extrabold tracking-wide text-white uppercase sm:text-4xl">
                   {t('games.sectionTitleLead')}{' '}
