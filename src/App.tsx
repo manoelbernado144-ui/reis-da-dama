@@ -17,6 +17,7 @@ import { AuthModal } from './components/AuthModal';
 import { ChatView } from './components/ChatView';
 import { CorridaGame } from './components/CorridaGame';
 import { DamaGame } from './components/DamaGame';
+import { DamasTurcasGame } from './components/DamasTurcasGame';
 import { DominoGame } from './components/DominoGame';
 import { DownhillGame } from './components/DownhillGame';
 import { F1MultiplayerGame } from './components/F1MultiplayerGame';
@@ -138,6 +139,7 @@ function clearStoredPlayerSession(): void {
 
 const HERO_IMG = '/assets/aistudio/image_b19f9cea_a70cef6a.jpg';
 const MODE_DAMA_IMG = '/src/assets/images/mode_dama_board_1795996056314.jpg';
+const MODE_DAMAS_TURCAS_IMG = '/src/assets/images/card_damas_turcas_1796615654781.jpg';
 const MODE_VELHA_IMG = '/src/assets/images/mode_velha_board_1796054739530.jpg';
 const MODE_XADREZ_IMG = '/src/assets/images/mode_xadrez_board_1796054740009.jpg';
 const MODE_CORRIDA_IMG =
@@ -339,6 +341,15 @@ const AppShell: React.FC<AppShellProps> = ({
       title: t('games.dama.title'),
       desc: t('games.dama.desc'),
       cta: t('games.dama.cta'),
+    },
+    {
+      key: 'damas_turcas',
+      imgKey: 'm12',
+      imgSrc: MODE_DAMAS_TURCAS_IMG,
+      badge: 'TÜRK DAMASI • MÍNIMO R$ 3,00 / $5.00 USD',
+      title: 'DAMAS TURCAS',
+      desc: 'Tabuleiro 8x8 monocromático em madeira e mármore, regras oficiais com Lei da Maioria, Dama voadora ortogonal e multiplayer global em tempo real.',
+      cta: 'Jogar Damas Turcas',
     },
     {
       key: 'xadrez',
@@ -1011,6 +1022,31 @@ const AppShell: React.FC<AppShellProps> = ({
                 key="f1-multiplayer"
                 user={user}
                 onArenaActiveChange={setIsRacingFullscreen}
+                onBack={() => {
+                  setPendingRoomAction(null);
+                  setPlayMode('hub');
+                }}
+                onRequireLogin={requireLogin}
+                onOpenWallet={() => openWallet('deposit')}
+                onBalanceChanged={(newBalanceCents) =>
+                  setUser((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          balanceCents: newBalanceCents,
+                          saldoFichas: Math.round(newBalanceCents / 100),
+                        }
+                      : prev,
+                  )
+                }
+                onRefreshUser={refreshUser}
+              />
+            )}
+
+            {playMode === 'damas_turcas' && (
+              <DamasTurcasGame
+                key="damas-turcas-multiplayer"
+                user={user}
                 onBack={() => {
                   setPendingRoomAction(null);
                   setPlayMode('hub');

@@ -3749,6 +3749,252 @@ export async function fetchSupabaseAdminEarnings(limit = 200): Promise<{
   }
 }
 
+export interface SupabasePlatformSettingsRecord {
+  id: number;
+  admin_fee_percentage: number;
+  updated_at?: string | null;
+}
+
+export interface SupabaseAdminProfitSummaryRecord {
+  game_slug: string;
+  currency: 'BRL' | 'USD';
+  total_profit: number;
+  total_volume: number;
+  applied_percentage: number;
+  matches_count?: number | null;
+}
+
+export interface SupabaseAdminLedgerRecord {
+  id: string;
+  game_slug: string;
+  currency: 'BRL' | 'USD';
+  total_pot: number;
+  fee_percentage_applied: number;
+  admin_profit: number;
+  winner_payout: number;
+  created_at: string;
+}
+
+export async function fetchSupabasePlatformProfitsBundle(limit = 50): Promise<{
+  ok: boolean;
+  configured: boolean;
+  settings: SupabasePlatformSettingsRecord;
+  summary: SupabaseAdminProfitSummaryRecord[];
+  ledger: SupabaseAdminLedgerRecord[];
+  errors: { settings?: string; summary?: string; ledger?: string };
+}> {
+  const defaultSettings: SupabasePlatformSettingsRecord = {
+    id: 1,
+    admin_fee_percentage: 10,
+    updated_at: null,
+  };
+  const client = getSupabaseServerClient();
+  if (!client) {
+    return {
+      ok: false,
+      configured: false,
+      settings: defaultSettings,
+      summary: [],
+      ledger: [],
+      errors: { settings: 'Supabase não configurado no servidor.' },
+    };
+  }
+
+  const safeLimit = Math.min(200, Math.max(1, Math.floor(limit)));
+  const toMoney = (v: unknown) => {
+    const n = typeof v === 'number' ? v : Number(v);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0;
+  };
+  const toPct = (v: unknown, fallback = 10) => {
+    const n = typeof v === 'number' ? v : Number(v);
+    return Number.isFinite(n) && n >= 0 && n <= 100 ? Math.round(n * 100) / 100 : fallback;
+  };
+  const toCurrency = (v: unknown): 'BRL' | 'USD' =>
+    String(v || '').trim().toUpperCase() === 'USD' ? 'USD' : 'BRL';
+
+  try {
+    const [settingsRes, summaryRes, ledgerRes] = await Promise.all([
+      client
+        .from('platform_settings')
+        .select('id, admin_fee_percentage, updated_at')
+        .eq('id', 1)
+        .maybeSingle(),
+      client.from('admin_profit_summary').select('*'),
+      client
+        .from('admin_ledger')
+        .select(
+          'id, game_slug, currency, total_pot, fee_percentage_applied, admin_profit, winner_payout, created_at',
+        )
+        .order('created_at', { ascending: false })
+        .limit(safeLimit),
+    ]);
+
+    const errors: { settings?: string; summary?: string; ledger?: string } = {};
+
+    let settings = defaultSettings;
+    if (settingsRes.error) {
+      errors.settings = settingsRes.error.message;
+    } else if (settingsRes.data) {
+      const row = settingsRes.data as Record<string, unknown>;
+      settings = {
+        id: Number.isFinite(Number(row.id)) ? Number(row.id) : 1,
+        admin_fee_percentage: toPct(row.admin_fee_percentage, 10),
+        updated_at: typeof row.updated_at === 'string' ? row.updated_at : null,
+      };
+    }
+
+    let summary: SupabaseAdminProfitSummaryRecord[] = [];
+    if (summaryRes.error) {
+      errors.summary = summaryRes.error.message;
+    } else {
+      summary = (Array.isArray(summaryRes.data) ? summaryRes.data : []).map((raw) => {
+        const row = raw as Record<string, unknown>;
+        const totalProfit = toMoney(row.total_profit);
+        const totalVolume = toMoney(row.total_volume);
+        const matchesRaw = row.matches_count ?? row.total_matches ?? row.match_count;
+        return {
+          game_slug: String(row.game_slug || 'geral').trim().slice(0, 64) || 'geral',
+          currency: toCurrency(row.currency),
+          total_profit: totalProfit,
+          total_volume: totalVolume,
+          applied_percentage: toPct(
+            row.applied_percentage ?? row.avg_fee_percentage,
+            totalVolume > 0 ? Math.min(100, Math.round((totalProfit / totalVolume) * 10000) / 100) : 10,
+          ),
+          matches_count:
+            matchesRaw !== undefined && matchesRaw !== null && Number.isFinite(Number(matchesRaw))
+              ? Math.max(0, Math.floor(Number(matchesRaw)))
+              : null,
+        };
+      });
+    }
+
+    let ledger: SupabaseAdminLedgerRecord[] = [];
+    if (ledgerRes.error) {
+      errors.ledger = ledgerRes.error.message;
+    } else {
+      ledger = (Array.isArray(ledgerRes.data) ? ledgerRes.data : []).map((raw, idx) => {
+        const row = raw as Record<string, unknown>;
+        const totalPot = toMoney(row.total_pot);
+        const adminProfit = toMoney(row.admin_profit);
+        return {
+          id: String(row.id || `ledger-${idx}`),
+          game_slug: String(row.game_slug || 'geral').trim().slice(0, 64) || 'geral',
+          currency: toCurrency(row.currency),
+          total_pot: totalPot,
+          fee_percentage_applied: toPct(
+            row.fee_percentage_applied,
+            totalPot > 0 ? Math.min(100, Math.round((adminProfit / totalPot) * 10000) / 100) : 10,
+          ),
+          admin_profit: adminProfit,
+          winner_payout: toMoney(row.winner_payout),
+          created_at:
+            typeof row.created_at === 'string' && row.created_at.trim()
+              ? row.created_at
+              : new Date().toISOString(),
+        };
+      });
+    }
+
+    const ok = !errors.settings || !errors.summary || !errors.ledger;
+    return { ok, configured: true, settings, summary, ledger, errors };
+  } catch (err) {
+    return {
+      ok: false,
+      configured: true,
+      settings: defaultSettings,
+      summary: [],
+      ledger: [],
+      errors: {
+        settings: err instanceof Error ? err.message : 'Exceção ao consultar lucros da plataforma.',
+      },
+    };
+  }
+}
+
+export async function updateSupabasePlatformFeePercentage(percentage: number): Promise<{
+  ok: boolean;
+  configured: boolean;
+  settings?: SupabasePlatformSettingsRecord;
+  error?: string;
+}> {
+  if (!Number.isFinite(percentage) || percentage < 0 || percentage > 100) {
+    return {
+      ok: false,
+      configured: true,
+      error: 'A taxa deve estar entre 0% e 100%.',
+    };
+  }
+  const safePct = Math.round(percentage * 100) / 100;
+  const client = getSupabaseServerClient();
+  if (!client) {
+    return {
+      ok: false,
+      configured: false,
+      error: 'Supabase não configurado no servidor.',
+    };
+  }
+
+  try {
+    const { data, error } = await client
+      .from('platform_settings')
+      .update({ admin_fee_percentage: safePct })
+      .eq('id', 1)
+      .select('id, admin_fee_percentage')
+      .maybeSingle();
+
+    if (error) {
+      return {
+        ok: false,
+        configured: true,
+        error: error.message || 'Erro ao atualizar platform_settings.',
+      };
+    }
+
+    if (data) {
+      const row = data as Record<string, unknown>;
+      return {
+        ok: true,
+        configured: true,
+        settings: {
+          id: Number(row.id) || 1,
+          admin_fee_percentage: safePct,
+        },
+      };
+    }
+
+    const { data: upserted, error: upsertError } = await client
+      .from('platform_settings')
+      .upsert({ id: 1, admin_fee_percentage: safePct }, { onConflict: 'id' })
+      .select('id, admin_fee_percentage')
+      .single();
+
+    if (upsertError) {
+      return {
+        ok: false,
+        configured: true,
+        error: upsertError.message || 'Erro ao salvar platform_settings.',
+      };
+    }
+
+    const row = upserted as Record<string, unknown>;
+    return {
+      ok: true,
+      configured: true,
+      settings: {
+        id: Number(row.id) || 1,
+        admin_fee_percentage: safePct,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      configured: true,
+      error: err instanceof Error ? err.message : 'Exceção ao salvar taxa da plataforma.',
+    };
+  }
+}
+
 
 
 

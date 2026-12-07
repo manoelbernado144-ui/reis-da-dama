@@ -5,6 +5,7 @@ export type BadgeTier = 'ouro' | 'prata' | 'bronze';
 export type PlayMode =
   | 'hub'
   | 'dama'
+  | 'damas_turcas'
   | 'velha'
   | 'xadrez'
   | 'corrida'

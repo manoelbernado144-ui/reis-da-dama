@@ -13,8 +13,10 @@ import {
 } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
 import { formatBrl, parseMoneyInputToCents } from '../lib/format';
+import { type AdminAuthSource } from '../lib/adminDirect';
 import { fetchCarteiraAdmFromSupabase, supabase } from '../lib/supabase';
 import { AdminHouseEarningsCard } from './AdminHouseEarningsCard';
+import { AdminPlatformProfitsSection } from './AdminPlatformProfitsSection';
 
 export interface AdminCommissionRecord {
   id: string;
@@ -83,6 +85,7 @@ export interface AdminCommissionsSummary {
 interface AdminCommissionsPanelProps {
   mode: 'commissions' | 'wallets_banks' | 'admin_saques';
   adminToken: string;
+  authSource?: AdminAuthSource;
   summary: AdminCommissionsSummary | null;
   loading: boolean;
   onRefresh: () => Promise<void>;
@@ -116,6 +119,7 @@ function formatDateTimePt(iso: string | null | undefined): string {
 export const AdminCommissionsPanel: React.FC<AdminCommissionsPanelProps> = ({
   mode,
   adminToken,
+  authSource = 'api',
   summary,
   loading,
   onRefresh,
@@ -1116,9 +1120,17 @@ export const AdminCommissionsPanel: React.FC<AdminCommissionsPanelProps> = ({
       {/* CARD: MEU SALDO DE COMISSÕES + BOTÃO SACAR */}
       {balanceCardSection}
 
+      {/* SEÇÃO: COMISSÃO E LUCROS DA PLATAFORMA (`platform_settings`, `admin_profit_summary`, `admin_ledger`) */}
+      <AdminPlatformProfitsSection
+        adminToken={adminToken}
+        authSource={authSource}
+        onSessionExpired={onSessionExpired}
+      />
+
       {/* CARD: LUCRO TOTAL DA CASA (10%) + HISTÓRICO POR PARTIDA (admin_earnings) */}
       <AdminHouseEarningsCard
         adminToken={adminToken}
+        authSource={authSource}
         onSessionExpired={onSessionExpired}
       />
 

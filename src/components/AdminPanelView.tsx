@@ -3680,6 +3680,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         <AdminCommissionsPanel
           mode={adminTab}
           adminToken={adminToken}
+          authSource={adminAuthSource}
           summary={commissionsSummary}
           loading={commissionsLoading}
           onRefresh={() => fetchCommissionsSummary(adminToken)}

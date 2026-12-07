@@ -27,6 +27,7 @@ import {
 } from '../lib/adminDirect';
 import { PlayerAvatar } from './PlayerBadge';
 import { AdminHouseEarningsCard } from './AdminHouseEarningsCard';
+import { AdminPlatformProfitsSection } from './AdminPlatformProfitsSection';
 import type { BadgeTier } from '../types';
 
 export interface AdminUserWithdrawalRow {
@@ -571,6 +572,13 @@ export const AdminControlDashboard: React.FC<AdminControlDashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 1A. COMISSÃO E LUCROS DA PLATAFORMA (`platform_settings`, `admin_profit_summary`, `admin_ledger`) */}
+      <AdminPlatformProfitsSection
+        adminToken={adminToken}
+        authSource={authSource}
+        onSessionExpired={onSessionExpired}
+      />
 
       {/* 1B. LUCRO TOTAL DA CASA (10%) + HISTÓRICO POR PARTIDA (`admin_earnings`) */}
       <AdminHouseEarningsCard

@@ -65,6 +65,7 @@ import {
   fetchSupabaseComissoes,
   fetchSupabaseMatchHistory,
   fetchSupabasePagamentos,
+  fetchSupabasePlatformProfitsBundle,
   fetchSupabaseProfileByIdOrEmail,
   fetchSupabaseRecentPendingPayments,
   fetchSupabaseUserPagamentos,
@@ -89,6 +90,7 @@ import {
   syncPagamentoToSupabase,
   syncPedidoToSupabase,
   syncProfileToSupabase,
+  updateSupabasePlatformFeePercentage,
   updateSupabaseProfilePointsAndBalance,
   uploadAvatarToSupabaseStorage,
   verifySupabaseWriteAccess,
@@ -6106,6 +6108,33 @@ async function startServer() {
   // Somente leitura: lucro da casa (10%) e histórico por partida na tabela `admin_earnings` do Supabase
   app.get('/api/admin/earnings', requireAdminSession, async (_req: AuthedRequest, res: Response) => {
     const result = await fetchSupabaseAdminEarnings(200);
+    res.json(result);
+  });
+
+  // Comissão e Lucros da Plataforma (`platform_settings`, `admin_profit_summary`, `admin_ledger`)
+  app.get('/api/admin/platform-profits', requireAdminSession, async (req: AuthedRequest, res: Response) => {
+    const rawLimit = Number(req.query.limit ?? 50);
+    const safeLimit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.floor(rawLimit))) : 50;
+    const result = await fetchSupabasePlatformProfitsBundle(safeLimit);
+    res.json(result);
+  });
+
+  // Atualiza a porcentagem de comissão da plataforma (`platform_settings`, id = 1)
+  app.put('/api/admin/platform-settings', requireAdminSession, async (req: AuthedRequest, res: Response) => {
+    const body = (req.body || {}) as { admin_fee_percentage?: unknown };
+    const parsed =
+      typeof body.admin_fee_percentage === 'number'
+        ? body.admin_fee_percentage
+        : Number(String(body.admin_fee_percentage ?? '').replace(',', '.'));
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+      res.status(400).json({ ok: false, error: 'A taxa deve ser um número válido entre 0% e 100%.' });
+      return;
+    }
+    const result = await updateSupabasePlatformFeePercentage(parsed);
+    if (!result.ok) {
+      res.status(result.configured ? 500 : 503).json(result);
+      return;
+    }
     res.json(result);
   });
 

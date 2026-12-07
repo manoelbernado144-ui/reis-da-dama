@@ -15,6 +15,7 @@ import { PlayerAvatar, PlayerBadge } from './PlayerBadge';
 const UNDERGROUND_DRIFT_COVER =
   '/assets/aistudio/ferrari_sf90-stradale_2024_10_29062023_75046_1280_960_3030fe3c.jpg';
 const F1_GP_COVER = '/src/assets/images/mode_f1_gp_1796468219175.jpg';
+const DAMAS_TURCAS_COVER = '/src/assets/images/card_damas_turcas_1796615654781.jpg';
 
 interface OpenRoomsHubProps {
   user: User | null;
@@ -444,6 +445,41 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
                   className="mt-5 min-h-[44px] w-full rounded-lg bg-red-600 px-5 py-2.5 text-sm font-extrabold text-white uppercase transition-colors hover:bg-red-500 sm:w-auto sm:self-start"
                 >
                   Jogar Fórmula 1 Grand Prix
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Card 3: Damas Turcas (Türk Daması) International Supabase Lobby */}
+          <div className="group overflow-hidden rounded-2xl border border-amber-500/40 bg-[#0D0D0F] transition-colors hover:border-[#FACC15]">
+            <div className="grid grid-cols-1 md:grid-cols-12">
+              <div className="relative aspect-[16/10] w-full overflow-hidden bg-zinc-950 md:col-span-5 md:aspect-auto md:min-h-[210px]">
+                <img
+                  src={DAMAS_TURCAS_COVER}
+                  alt="Damas Turcas — Türk Daması"
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#0D0D0F] via-transparent to-transparent md:bg-gradient-to-r md:from-transparent md:to-[#0D0D0F]/80" />
+              </div>
+              <div className="flex flex-col justify-between p-5 md:col-span-7">
+                <div>
+                  <div className="text-xs font-extrabold tracking-wider text-amber-400 uppercase">
+                    TÜRK DAMASI • MULTIPLAYER GLOBAL • R$ 3,00 / $5.00 USD
+                  </div>
+                  <h3 className="font-display mt-1 text-2xl font-extrabold text-white uppercase">
+                    DAMAS TURCAS (TÜRK DAMASI)
+                  </h3>
+                  <p className="mt-2 text-sm leading-relaxed text-zinc-300">
+                    Tabuleiro 8x8 monocromático em madeira nobre e mármore bege, regras oficiais com Lei da Maioria, Dama ortogonal voadora, suporte em PT/EN/TR/ES e salas online em tempo real.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenGameMode('damas_turcas')}
+                  className="mt-5 min-h-[44px] w-full rounded-lg bg-[#FACC15] px-5 py-2.5 text-sm font-extrabold text-black uppercase transition-colors hover:bg-[#EAB308] sm:w-auto sm:self-start"
+                >
+                  Jogar Damas Turcas
                 </button>
               </div>
             </div>
