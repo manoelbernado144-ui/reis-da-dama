@@ -1,9 +1,14 @@
-import React, { useEffect, useState } from 'react';
-import { Lock, PlusCircle, RefreshCw, Users, Wallet } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Globe, Lock, PlusCircle, RefreshCw, Users } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
+import {
+  computeGlobalPayoutBreakdownCents,
+  formatDualGlobalCents,
+  getGlobalMinStakeCents,
+  getGlobalStakePresets,
+} from '../lib/globalBetting';
 import { formatGameNameByLang, useI18n } from '../lib/i18n';
 import {
-  STAKE_OPTIONS_CENTS,
   type OnlineGameType,
   type PlayMode,
   type RoomSummary,
@@ -38,15 +43,34 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
   onRequireRules,
   onOpenWallet,
 }) => {
-  const { formatMoney } = useCurrency();
+  const { currency, exchangeRate, formatMoney } = useCurrency();
   const { lang, t } = useI18n();
+  const stakePresets = useMemo(
+    () => getGlobalStakePresets(currency, exchangeRate),
+    [currency, exchangeRate],
+  );
+  const minStakeInfo = useMemo(
+    () => getGlobalMinStakeCents(currency, exchangeRate),
+    [currency, exchangeRate],
+  );
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [wsConnected, setWsConnected] = useState(false);
   const [selectedGame, setSelectedGame] = useState<OnlineGameType>('dama');
-  const [selectedStakeCents, setSelectedStakeCents] = useState<number>(200);
+  const [selectedStakeCents, setSelectedStakeCents] = useState<number>(
+    minStakeInfo.canonicalBrlMinCents,
+  );
   const [gameFilter, setGameFilter] = useState<'all' | OnlineGameType>('all');
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const matchesPreset = stakePresets.some(
+      (p) => Math.abs(p.canonicalBrlCents - selectedStakeCents) <= 2,
+    );
+    if (selectedStakeCents < minStakeInfo.canonicalBrlMinCents - 2 || !matchesPreset) {
+      setSelectedStakeCents(minStakeInfo.canonicalBrlMinCents);
+    }
+  }, [currency, exchangeRate, minStakeInfo.canonicalBrlMinCents, selectedStakeCents, stakePresets]);
 
   const loadRoomsHttp = async () => {
     try {
@@ -256,9 +280,19 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
                         )}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-                        <strong className="font-mono-num text-emerald-400">
-                          {formatMoney(room.stakeCents)}
-                        </strong>
+                        {(() => {
+                          const dual = formatDualGlobalCents(room.stakeCents, currency, exchangeRate);
+                          return (
+                            <>
+                              <strong className="font-mono-num text-emerald-400">
+                                {dual.primary}
+                              </strong>
+                              <span className="font-mono-num text-[11px] text-zinc-500">
+                                ({dual.secondary})
+                              </span>
+                            </>
+                          );
+                        })()}
                         <span className="text-zinc-700">·</span>
                         <span className="font-mono-num text-[11px] text-zinc-500">
                           #{room.code}
@@ -326,26 +360,65 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
           </div>
 
           <div className="lg:col-span-7">
-            <div className="text-xs font-bold text-zinc-300 uppercase">{t('rooms.stepStake')}</div>
-            <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-6">
-              {STAKE_OPTIONS_CENTS.map((val) => {
-                const active = selectedStakeCents === val;
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-zinc-300 uppercase">{t('rooms.stepStake')}</div>
+              <span className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300 uppercase">
+                <Globe className="h-3 w-3" />
+                <span>{t('rooms.globalBadge')}</span>
+              </span>
+            </div>
+            <div
+              className={`mt-2 grid grid-cols-3 gap-2 ${
+                stakePresets.length === 5 ? 'sm:grid-cols-5' : 'sm:grid-cols-6'
+              }`}
+            >
+              {stakePresets.map((opt) => {
+                const active = Math.abs(selectedStakeCents - opt.canonicalBrlCents) <= 2;
                 return (
                   <button
-                    key={val}
+                    key={`${opt.currency}-${opt.nativeCents}`}
                     type="button"
-                    onClick={() => setSelectedStakeCents(val)}
-                    className={`font-mono-num min-h-[44px] rounded-lg border px-2 text-xs font-extrabold transition-colors ${
+                    onClick={() => setSelectedStakeCents(opt.canonicalBrlCents)}
+                    className={`font-mono-num flex min-h-[50px] flex-col items-center justify-center rounded-lg border px-2 py-1.5 text-xs font-extrabold transition-colors ${
                       active
                         ? 'border-[#FACC15] bg-[#FACC15] text-black'
                         : 'border-zinc-800 bg-zinc-950 text-white hover:border-zinc-700'
                     }`}
                   >
-                    {formatMoney(val)}
+                    <span>{opt.primaryLabel}</span>
+                    <span
+                      className={`text-[10px] font-semibold ${
+                        active ? 'text-black/75' : 'text-zinc-500'
+                      }`}
+                    >
+                      {opt.secondaryLabel}
+                    </span>
                   </button>
                 );
               })}
             </div>
+
+            {(() => {
+              const breakdown = computeGlobalPayoutBreakdownCents(selectedStakeCents, 2);
+              const entryDual = formatDualGlobalCents(selectedStakeCents, currency, exchangeRate);
+              const winDual = formatDualGlobalCents(
+                breakdown.winnerPayoutCents,
+                currency,
+                exchangeRate,
+              );
+              return (
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800/90 bg-zinc-950 px-3 py-2 text-[11px] text-zinc-400">
+                  <span>
+                    {t('stake.potBreakdown', { entry: entryDual.combined })}
+                  </span>
+                  <span>
+                    {t('rooms.prize1v1')}{' '}
+                    <strong className="font-mono-num text-[#FACC15]">{winDual.primary}</strong>{' '}
+                    <span className="text-zinc-500">({winDual.secondary})</span>
+                  </span>
+                </div>
+              );
+            })()}
 
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
               {!user ? (
@@ -367,7 +440,7 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
                   <span>
                     {t('rooms.createBtn', {
                       game: formatGameNameByLang(selectedGame, lang),
-                      stake: formatMoney(selectedStakeCents),
+                      stake: formatDualGlobalCents(selectedStakeCents, currency, exchangeRate).primary,
                     })}
                   </span>
                 </button>
@@ -430,13 +503,13 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
               <div className="flex flex-col justify-between p-5 md:col-span-7">
                 <div>
                   <div className="text-xs font-extrabold tracking-wider text-red-400 uppercase">
-                    F1 3D MULTIPLAYER • ATÉ 8 PILOTOS SIMULTÂNEOS
+                    {t('games.f1.hubBadge')}
                   </div>
                   <h3 className="font-display mt-1 text-2xl font-extrabold text-white uppercase">
-                    FÓRMULA 1 GRAND PRIX
+                    {t('games.f1.title')}
                   </h3>
                   <p className="mt-2 text-sm leading-relaxed text-zinc-300">
-                    Lobby multiplayer para até 8 jogadores com 8 equipes exclusivas, largada sincronizada de 5 luzes FIA, DRS, ERS, Pit Lane (80 km/h) e pódio oficial em tempo real.
+                    {t('games.f1.desc')}
                   </p>
                 </div>
                 <button
@@ -444,7 +517,7 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
                   onClick={() => onOpenGameMode('f1')}
                   className="mt-5 min-h-[44px] w-full rounded-lg bg-red-600 px-5 py-2.5 text-sm font-extrabold text-white uppercase transition-colors hover:bg-red-500 sm:w-auto sm:self-start"
                 >
-                  Jogar Fórmula 1 Grand Prix
+                  {t('games.f1.cta')}
                 </button>
               </div>
             </div>
@@ -456,7 +529,7 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
               <div className="relative aspect-[16/10] w-full overflow-hidden bg-zinc-950 md:col-span-5 md:aspect-auto md:min-h-[210px]">
                 <img
                   src={DAMAS_TURCAS_COVER}
-                  alt="Damas Turcas — Türk Daması"
+                  alt={t('games.damas_turcas.title')}
                   referrerPolicy="no-referrer"
                   className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                 />
@@ -465,13 +538,13 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
               <div className="flex flex-col justify-between p-5 md:col-span-7">
                 <div>
                   <div className="text-xs font-extrabold tracking-wider text-amber-400 uppercase">
-                    TÜRK DAMASI • MULTIPLAYER GLOBAL • R$ 3,00 / $5.00 USD
+                    {t('games.damas_turcas.hubBadge')}
                   </div>
                   <h3 className="font-display mt-1 text-2xl font-extrabold text-white uppercase">
-                    DAMAS TURCAS (TÜRK DAMASI)
+                    {t('games.damas_turcas.title')}
                   </h3>
                   <p className="mt-2 text-sm leading-relaxed text-zinc-300">
-                    Tabuleiro 8x8 monocromático em madeira nobre e mármore bege, regras oficiais com Lei da Maioria, Dama ortogonal voadora, suporte em PT/EN/TR/ES e salas online em tempo real.
+                    {t('games.damas_turcas.desc')}
                   </p>
                 </div>
                 <button
@@ -479,7 +552,7 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
                   onClick={() => onOpenGameMode('damas_turcas')}
                   className="mt-5 min-h-[44px] w-full rounded-lg bg-[#FACC15] px-5 py-2.5 text-sm font-extrabold text-black uppercase transition-colors hover:bg-[#EAB308] sm:w-auto sm:self-start"
                 >
-                  Jogar Damas Turcas
+                  {t('games.damas_turcas.cta')}
                 </button>
               </div>
             </div>

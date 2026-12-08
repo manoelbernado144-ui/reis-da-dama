@@ -427,8 +427,8 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
   onBalanceChanged,
   onRefreshUser,
 }) => {
-  const { formatMoney } = useCurrency();
-  const { lang } = useI18n();
+  const { currency, formatMoney } = useCurrency();
+  const { lang, t } = useI18n();
 
   const myLiveFlag = useMemo(() => {
     const found = LANGUAGE_OPTIONS.find((opt) => opt.code === lang);
@@ -677,6 +677,7 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
             gameType: 'truco',
             trucoMode: selectedMode,
             stakeCents: autoCreateStakeCents,
+            stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
             mode: 'online',
             lang: langRef.current,
           }),
@@ -930,6 +931,7 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
         gameType: 'truco',
         trucoMode: selectedMode,
         stakeCents: selectedStakeCents,
+        stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
         mode: 'online',
         lang,
       }),
@@ -1925,20 +1927,16 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
               {!soloActive && room && (
                 <div className="mt-4 space-y-1.5 rounded-xl border border-emerald-400/25 bg-emerald-950/30 p-3 text-xs">
                   <div className="flex justify-between text-slate-300">
-                    <span>Pote Total ({activeTruco.maxPlayers} jogadores)</span>
-                    <strong className="font-mono-num text-white">{formatMoney(matchPotCents)}</strong>
-                  </div>
-                  <div className="flex justify-between text-amber-300">
-                    <span>Taxa ADM (10% → carteira_adm)</span>
-                    <strong className="font-mono-num">{formatMoney(matchAdmCents)}</strong>
+                    <span>{t('stake.potBreakdown', { entry: formatMoney(room.stakeCents) })}</span>
+                    <strong className="font-mono-num text-white">{formatMoney(room.stakeCents)}</strong>
                   </div>
                   <div className="flex justify-between border-t border-white/10 pt-1.5 text-emerald-300">
-                    <span>Prêmio Líquido (90%)</span>
+                    <span>{t('stake.winnerPrize')}</span>
                     <strong className="font-mono-num">{formatMoney(matchNetCents)}</strong>
                   </div>
                   {matchWinnersCount > 1 && (
                     <div className="flex justify-between text-[11px] text-emerald-200/90">
-                      <span>Cada vencedor ({matchWinnersCount} jogadores)</span>
+                      <span>×{matchWinnersCount}</span>
                       <strong className="font-mono-num">{formatMoney(matchPerWinnerCents)}</strong>
                     </div>
                   )}
@@ -1952,7 +1950,7 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
                     onClick={() => startSoloPractice(soloMode)}
                     className="rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-black uppercase text-black hover:bg-emerald-400"
                   >
-                    Jogar Novamente
+                    {t('game.playAgain')}
                   </button>
                 )}
                 <button
@@ -1965,7 +1963,7 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
                   }}
                   className="rounded-xl border border-white/20 bg-white/10 px-5 py-2.5 text-xs font-bold uppercase text-white hover:bg-white/20"
                 >
-                  Voltar ao Lobby
+                  {t('game.backToLobby')}
                 </button>
               </div>
             </div>
@@ -1986,7 +1984,7 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
           onClick={onBack}
           className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/10"
         >
-          <ArrowLeft className="h-4 w-4" /> Voltar aos Jogos
+          <ArrowLeft className="h-4 w-4" /> {t('game.backToGames')}
         </button>
 
         <div className="flex items-center gap-2">
@@ -2036,7 +2034,7 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
                 Truco Mineiro Oficial • 12 Tentos
               </span>
               <h1 className="font-display mt-0.5 text-3xl font-black uppercase tracking-wide text-white">
-                Mesa de Truco Online
+                {t('games.truco.title').replace(/^\d+\.\s*/, '')}
               </h1>
             </div>
             <div className="flex items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-1.5 text-xs font-bold text-amber-200">
@@ -2095,34 +2093,26 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
             />
           </div>
 
-          {/* Payout Breakdown Preview */}
-          <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl border border-white/10 bg-black/45 p-3 text-center">
+          {/* Entry & Final Winner Prize Preview */}
+          <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl border border-white/10 bg-black/45 p-3 text-center">
             <div>
               <div className="text-[10px] font-semibold uppercase text-slate-400">
-                Pote ({lobbyMaxPlayers}×)
+                {t('stake.potBreakdown', { entry: `${lobbyMaxPlayers}×` })}
               </div>
               <div className="font-mono-num mt-0.5 text-sm font-black text-white">
-                {formatMoney(lobbyPotCents)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] font-semibold uppercase text-amber-300/90">
-                Taxa ADM (10%)
-              </div>
-              <div className="font-mono-num mt-0.5 text-sm font-black text-amber-300">
-                {formatMoney(lobbyAdmFeeCents)}
+                {formatMoney(selectedStakeCents)}
               </div>
             </div>
             <div>
               <div className="text-[10px] font-semibold uppercase text-emerald-300">
-                Prêmio Líquido
+                {t('stake.winnerPrize')}
               </div>
               <div className="font-mono-num mt-0.5 text-sm font-black text-emerald-300">
                 {formatMoney(lobbyNetPrizeCents)}
               </div>
               {lobbyWinnersCount > 1 && (
                 <div className="font-mono-num text-[10px] text-emerald-200/80">
-                  {formatMoney(lobbyPerWinnerCents)} / vencedor
+                  {formatMoney(lobbyPerWinnerCents)} ×{lobbyWinnersCount}
                 </div>
               )}
             </div>
@@ -2135,14 +2125,14 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
               onClick={handleCreateRoom}
               className="flex-1 rounded-xl bg-gradient-to-r from-emerald-400 to-emerald-600 px-5 py-3 text-sm font-black uppercase tracking-wide text-black shadow-lg transition hover:brightness-110 active:scale-[0.99]"
             >
-              Criar Mesa Apostada ({getTrucoModeLabel(selectedMode)})
+              {t('game.createTableTitle', { game: t('games.truco.short') })} ({getTrucoModeLabel(selectedMode)})
             </button>
             <button
               type="button"
               onClick={() => startSoloPractice(selectedMode)}
               className="inline-flex items-center justify-center gap-2 rounded-xl border border-amber-400/45 bg-amber-500/15 px-5 py-3 text-sm font-black uppercase tracking-wide text-amber-200 transition hover:bg-amber-500/25"
             >
-              <Sparkles className="h-4 w-4" /> Treino IA ({getTrucoModeLabel(selectedMode)})
+              <Sparkles className="h-4 w-4" /> AI ({getTrucoModeLabel(selectedMode)})
             </button>
           </div>
         </div>
@@ -2152,7 +2142,7 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
           {/* Join by Code */}
           <div className="rounded-2xl border border-white/10 bg-[#0B120F] p-5">
             <h2 className="text-xs font-black uppercase tracking-wider text-slate-300">
-              Entrar por Código da Mesa
+              {t('game.joinWithCode')}
             </h2>
             <div className="mt-2.5 flex gap-2">
               <input
@@ -2160,7 +2150,7 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
                 maxLength={6}
                 value={joinCode}
                 onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                placeholder="Ex: A7K9"
+                placeholder={t('game.enterCodePlaceholder')}
                 className="font-mono-num flex-1 rounded-xl border border-white/15 bg-black/50 px-3.5 py-2.5 text-sm font-bold uppercase tracking-widest text-white placeholder-slate-500 outline-none focus:border-emerald-400"
               />
               <button
@@ -2168,7 +2158,7 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
                 onClick={() => handleJoinRoom(joinCode)}
                 className="rounded-xl bg-white px-5 py-2.5 text-xs font-black uppercase text-black hover:bg-emerald-300"
               >
-                Entrar
+                {t('rooms.enter')}
               </button>
             </div>
           </div>
@@ -2177,14 +2167,14 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
           <div className="flex-1 rounded-2xl border border-white/10 bg-[#0B120F] p-5">
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-black uppercase tracking-wider text-slate-300">
-                Mesas de Truco Abertas ({openRooms.length})
+                {t('rooms.waitingTables', { count: openRooms.length })}
               </h2>
-              <span className="text-[11px] font-semibold text-emerald-400">Tempo real</span>
+              <span className="text-[11px] font-semibold text-emerald-400">{t('rooms.live')}</span>
             </div>
 
             {openRooms.length === 0 ? (
               <div className="mt-4 rounded-xl border border-dashed border-white/10 bg-black/30 p-5 text-center text-xs text-slate-400">
-                Nenhuma mesa de Truco aberta no momento. Crie uma mesa ao lado ou treine contra a IA!
+                {t('rooms.emptyTitle')}
               </div>
             ) : (
               <div className="mt-3 space-y-2.5">

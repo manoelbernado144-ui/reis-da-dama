@@ -16,7 +16,11 @@ CREATE TABLE IF NOT EXISTS public.matches (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   player1_id UUID NOT NULL,
   player2_id UUID,
-  bet_amount NUMERIC(10, 2) NOT NULL CHECK (bet_amount >= 3.00),
+  bet_amount NUMERIC(10, 2) NOT NULL CHECK (
+    (currency = 'BRL' AND bet_amount >= 2.00)
+    OR (currency = 'USD' AND bet_amount >= 5.00)
+    OR (currency = 'TRY' AND bet_amount >= 175.00)
+  ),
   currency TEXT NOT NULL DEFAULT 'BRL' CHECK (currency IN ('BRL', 'USD', 'TRY')),
   board_state JSONB NOT NULL,
   current_turn TEXT NOT NULL DEFAULT 'white' CHECK (current_turn IN ('white', 'black')),
@@ -48,7 +52,7 @@ import {
 import type { TurkishCurrency } from './turkishDraughtsI18n';
 
 export const TURKISH_MIN_STAKE: Record<TurkishCurrency, number> = {
-  BRL: 3.0,
+  BRL: 2.0,
   USD: 5.0,
   TRY: 175.0,
 };
@@ -192,7 +196,7 @@ export function normalizeTurkishMatchRow(raw: Record<string, unknown>): TurkishM
     id,
     player1_id,
     player2_id: raw.player2_id ? String(raw.player2_id) : null,
-    bet_amount: round2(Number(raw.bet_amount ?? 3)),
+    bet_amount: round2(Number(raw.bet_amount ?? 2)),
     currency: normalizeCurrency(raw.currency),
     board_state: { state, meta },
     current_turn,
@@ -621,6 +625,20 @@ export async function payoutTurkishMatchWinner(params: {
       winner_payout: earningWinner,
       currency: earningCurrency,
     });
+
+    if (earningFee > 0) {
+      void client
+        .from('admin_ledger')
+        .insert({
+          game_slug: 'damas_turcas',
+          currency: earningCurrency,
+          total_pot: earningPot,
+          fee_percentage_applied: Math.round(TURKISH_HOUSE_FEE_RATE * 10000) / 100,
+          admin_profit: earningFee,
+          winner_payout: earningWinner,
+        })
+        .then(() => undefined, () => undefined);
+    }
 
     if (houseFeeBrl > 0) {
       void registrarComissaoAdm(houseFeeBrl);

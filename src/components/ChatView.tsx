@@ -196,7 +196,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {messages.length === 0 ? (
           <div className="flex h-full min-h-[260px] flex-col items-center justify-center px-4 text-center">
             <p className="text-sm font-bold text-white">
-              {chatLoading ? 'Carregando mensagens...' : t('chat.emptyTitle')}
+              {chatLoading ? t('chat.loading') : t('chat.emptyTitle')}
             </p>
             {!chatLoading && (
               <p className="mt-1 max-w-md text-xs text-zinc-400">{t('chat.emptyDesc')}</p>

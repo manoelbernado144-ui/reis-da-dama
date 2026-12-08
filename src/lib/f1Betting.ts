@@ -12,7 +12,7 @@ export type F1BetCurrency = 'BRL' | 'USD';
 export const F1_DEFAULT_BRL_PER_USD = 5.5;
 
 /** Minimum room entry stakes per base currency */
-export const F1_MIN_BET_BRL = 3.0;
+export const F1_MIN_BET_BRL = 2.0;
 export const F1_MIN_BET_USD = 5.0;
 
 /** Maximum room entry stakes per base currency */
@@ -20,7 +20,7 @@ export const F1_MAX_BET_BRL = 5000.0;
 export const F1_MAX_BET_USD = 1000.0;
 
 /** Quick preset buttons per base currency */
-export const F1_QUICK_BETS_BRL = [3, 5, 10, 25, 50, 100] as const;
+export const F1_QUICK_BETS_BRL = [2, 5, 10, 25, 50, 100] as const;
 export const F1_QUICK_BETS_USD = [5, 10, 20, 50, 100] as const;
 
 /** Platform house fee ratio (10%, aligned with Dama/Xadrez/Corrida) */
@@ -391,6 +391,19 @@ export async function payoutF1WinnerRpc(params: {
         currency: breakdown.roomCurrency,
       });
       adminEarningSaved = earningRes.ok;
+
+      // Also persist into `admin_ledger` so `admin_profit_summary` reflects F1 matches live
+      void client
+        .from('admin_ledger')
+        .insert({
+          game_slug: 'f1',
+          currency: breakdown.roomCurrency,
+          total_pot: breakdown.grossPotRoom,
+          fee_percentage_applied: Math.round(F1_HOUSE_FEE_RATE * 10000) / 100,
+          admin_profit: breakdown.houseFeeRoom,
+          winner_payout: breakdown.winnerPrizeRoom,
+        })
+        .then(() => undefined, () => undefined);
     }
 
     // Also update legacy `carteira_adm` balance via RPC

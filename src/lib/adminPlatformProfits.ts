@@ -5,6 +5,7 @@ export type PlatformCurrency = 'BRL' | 'USD';
 export interface PlatformSettingsRecord {
   id: number;
   admin_fee_percentage: number;
+  usd_to_brl_rate: number;
   updated_at?: string | null;
 }
 
@@ -43,6 +44,9 @@ export interface PlatformProfitsBundle {
 export const DEFAULT_ADMIN_FEE_PERCENTAGE = 10;
 export const MIN_ADMIN_FEE_PERCENTAGE = 0;
 export const MAX_ADMIN_FEE_PERCENTAGE = 100;
+export const DEFAULT_USD_TO_BRL_RATE = 5.5;
+export const MIN_USD_TO_BRL_RATE = 1;
+export const MAX_USD_TO_BRL_RATE = 50;
 
 const GAME_SLUG_LABELS: Record<string, string> = {
   dama: 'Dama Clássica',
@@ -123,6 +127,38 @@ export function parseAdminFeePercentageInput(raw: string | number): {
   return { valid: true, value: Math.round(parsed * 100) / 100 };
 }
 
+export function parseUsdToBrlRateInput(raw: string | number): {
+  valid: boolean;
+  value: number;
+  error?: string;
+} {
+  const str = typeof raw === 'number' ? String(raw) : raw.trim().replace(',', '.');
+  if (!str) {
+    return {
+      valid: false,
+      value: DEFAULT_USD_TO_BRL_RATE,
+      error: 'Informe uma cotação válida entre 1,00 e 50,00.',
+    };
+  }
+  const parsed = Number(str);
+  if (!Number.isFinite(parsed) || parsed < MIN_USD_TO_BRL_RATE || parsed > MAX_USD_TO_BRL_RATE) {
+    return {
+      valid: false,
+      value: DEFAULT_USD_TO_BRL_RATE,
+      error: `A cotação base (1 US$ em R$) deve estar entre ${MIN_USD_TO_BRL_RATE} e ${MAX_USD_TO_BRL_RATE}.`,
+    };
+  }
+  return { valid: true, value: Math.round(parsed * 10000) / 10000 };
+}
+
+export function normalizeUsdToBrlRate(raw: unknown, fallback = DEFAULT_USD_TO_BRL_RATE): number {
+  const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').replace(',', '.'));
+  if (!Number.isFinite(n) || n < MIN_USD_TO_BRL_RATE || n > MAX_USD_TO_BRL_RATE) {
+    return fallback;
+  }
+  return Math.round(n * 10000) / 10000;
+}
+
 export function formatPlatformMoney(amount: number, currency: PlatformCurrency): string {
   const safe = round2NonNeg(amount);
   if (currency === 'USD') {
@@ -149,7 +185,12 @@ export function normalizePlatformSettingsRow(
   raw: Record<string, unknown> | null | undefined,
 ): PlatformSettingsRecord {
   if (!raw) {
-    return { id: 1, admin_fee_percentage: DEFAULT_ADMIN_FEE_PERCENTAGE, updated_at: null };
+    return {
+      id: 1,
+      admin_fee_percentage: DEFAULT_ADMIN_FEE_PERCENTAGE,
+      usd_to_brl_rate: DEFAULT_USD_TO_BRL_RATE,
+      updated_at: null,
+    };
   }
   return {
     id: Number.isFinite(Number(raw.id)) ? Number(raw.id) : 1,
@@ -157,6 +198,7 @@ export function normalizePlatformSettingsRow(
       raw.admin_fee_percentage,
       DEFAULT_ADMIN_FEE_PERCENTAGE,
     ),
+    usd_to_brl_rate: normalizeUsdToBrlRate(raw.usd_to_brl_rate, DEFAULT_USD_TO_BRL_RATE),
     updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : null,
   };
 }
@@ -221,11 +263,7 @@ export async function fetchAllPlatformProfitsDirect(limit = 50): Promise<Platfor
   const errors: PlatformProfitsBundle['errors'] = {};
 
   const [settingsRes, summaryRes, ledgerRes] = await Promise.all([
-    supabase
-      .from('platform_settings')
-      .select('id, admin_fee_percentage, updated_at')
-      .eq('id', 1)
-      .maybeSingle(),
+    supabase.from('platform_settings').select('*').eq('id', 1).maybeSingle(),
     supabase.from('admin_profit_summary').select('*'),
     supabase
       .from('admin_ledger')
@@ -239,6 +277,7 @@ export async function fetchAllPlatformProfitsDirect(limit = 50): Promise<Platfor
   let settings: PlatformSettingsRecord = {
     id: 1,
     admin_fee_percentage: DEFAULT_ADMIN_FEE_PERCENTAGE,
+    usd_to_brl_rate: DEFAULT_USD_TO_BRL_RATE,
     updated_at: null,
   };
   if (settingsRes.error) {
@@ -270,20 +309,46 @@ export async function fetchAllPlatformProfitsDirect(limit = 50): Promise<Platfor
 
 export async function updatePlatformFeePercentageDirect(
   percentage: number,
+  usdToBrlRate?: number,
 ): Promise<{ ok: boolean; settings?: PlatformSettingsRecord; error?: string }> {
   const check = parseAdminFeePercentageInput(percentage);
   if (!check.valid) {
     return { ok: false, error: check.error };
   }
 
+  let safeRate: number | undefined;
+  if (usdToBrlRate !== undefined) {
+    const rateCheck = parseUsdToBrlRateInput(usdToBrlRate);
+    if (!rateCheck.valid) {
+      return { ok: false, error: rateCheck.error };
+    }
+    safeRate = rateCheck.value;
+  }
+
+  const patchFull: Record<string, unknown> = { admin_fee_percentage: check.value };
+  if (safeRate !== undefined) {
+    patchFull.usd_to_brl_rate = safeRate;
+  }
+
   try {
     const client = await ensureSupabaseClient();
-    const { data, error } = await client
+    let { data, error } = await client
       .from('platform_settings')
-      .update({ admin_fee_percentage: check.value })
+      .update(patchFull)
       .eq('id', 1)
-      .select('id, admin_fee_percentage')
+      .select('*')
       .maybeSingle();
+
+    if (error && safeRate !== undefined && /usd_to_brl_rate|column/i.test(error.message || '')) {
+      const retry = await client
+        .from('platform_settings')
+        .update({ admin_fee_percentage: check.value })
+        .eq('id', 1)
+        .select('*')
+        .maybeSingle();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       return { ok: false, error: error.message || 'Erro ao atualizar platform_settings.' };
@@ -297,22 +362,34 @@ export async function updatePlatformFeePercentageDirect(
     }
 
     // Row id=1 didn't exist yet — insert it cleanly via upsert
-    const { data: upserted, error: upsertError } = await client
+    let upsertRes = await client
       .from('platform_settings')
-      .upsert({ id: 1, admin_fee_percentage: check.value }, { onConflict: 'id' })
-      .select('id, admin_fee_percentage')
+      .upsert({ id: 1, ...patchFull }, { onConflict: 'id' })
+      .select('*')
       .single();
 
-    if (upsertError) {
+    if (
+      upsertRes.error &&
+      safeRate !== undefined &&
+      /usd_to_brl_rate|column/i.test(upsertRes.error.message || '')
+    ) {
+      upsertRes = await client
+        .from('platform_settings')
+        .upsert({ id: 1, admin_fee_percentage: check.value }, { onConflict: 'id' })
+        .select('*')
+        .single();
+    }
+
+    if (upsertRes.error) {
       return {
         ok: false,
-        error: upsertError.message || 'Não foi possível salvar a taxa em platform_settings.',
+        error: upsertRes.error.message || 'Não foi possível salvar a taxa em platform_settings.',
       };
     }
 
     return {
       ok: true,
-      settings: normalizePlatformSettingsRow(upserted as Record<string, unknown>),
+      settings: normalizePlatformSettingsRow(upsertRes.data as Record<string, unknown>),
     };
   } catch (err) {
     return {

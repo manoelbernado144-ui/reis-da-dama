@@ -73,7 +73,7 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
 
   const code = data?.referralCode || user?.referralCode || '';
   const inviteUrl = code ? buildInviteUrl(code) : '';
-  const shareText = `Vem jogar comigo no REIS DA DAMA! Salas online entre jogadores reais: ${inviteUrl}`;
+  const shareText = t('invite.shareText', { url: inviteUrl });
   const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
 
   async function handleCopy() {

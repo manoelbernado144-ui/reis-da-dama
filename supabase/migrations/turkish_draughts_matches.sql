@@ -22,8 +22,13 @@ CREATE TABLE IF NOT EXISTS public.matches (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   player1_id UUID NOT NULL,
   player2_id UUID,
-  bet_amount NUMERIC(10, 2) NOT NULL CHECK (bet_amount >= 3.00),
+  bet_amount NUMERIC(10, 2) NOT NULL,
   currency TEXT NOT NULL DEFAULT 'BRL' CHECK (currency IN ('BRL', 'USD', 'TRY')),
+  CHECK (
+    (currency = 'USD' AND bet_amount >= 5.00)
+    OR (currency = 'BRL' AND bet_amount >= 2.00)
+    OR (currency = 'TRY' AND bet_amount >= 175.00)
+  ),
   board_state JSONB NOT NULL,
   current_turn TEXT NOT NULL DEFAULT 'white' CHECK (current_turn IN ('white', 'black')),
   status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'playing', 'finished', 'cancelled')),

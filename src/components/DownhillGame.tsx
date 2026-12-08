@@ -92,7 +92,7 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
   onBalanceChanged,
   onRefreshUser,
 }) => {
-  const { formatMoney } = useCurrency();
+  const { currency, formatMoney } = useCurrency();
   const { t } = useI18n();
   const minimap = useMemo(() => getDownhillMinimapData(), []);
 
@@ -164,6 +164,7 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
             gameType: 'downhill',
             mode: 'online',
             stakeCents: pendingAutoCreateRef.current,
+            stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
             token,
           })
         );
@@ -493,6 +494,7 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
         gameType: 'downhill',
         mode: 'online',
         stakeCents,
+        stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
         token,
       })
     );
@@ -582,7 +584,7 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
         ? room.p1Name || 'Ciclista 1'
         : room.p2Name || 'Ciclista 2'
       : myName;
-    const roomCommissionCents = room ? Math.max(0, room.stakeCents * 2 - room.payoutCents) : 0;
+    // Winner prize is already computed server-side with internal platform fee applied
     const roomWinReason = room?.corrida?.winReason || null;
 
     const soloMultiplier = Number(
@@ -785,15 +787,9 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
               {room && (
                 <div className="mt-4 space-y-2 rounded-xl border border-slate-800 bg-slate-900 p-4 text-left text-xs">
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-400">Prêmio creditado ao vencedor:</span>
+                    <span className="text-slate-400">{t('stake.winnerPrize')}</span>
                     <span className="font-mono text-sm font-black text-emerald-400 tabular-nums">
                       {formatMoney(room.payoutCents)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-400">Taxa ADM (10% → Carteira ADM):</span>
-                    <span className="font-mono font-bold text-amber-400 tabular-nums">
-                      {formatMoney(roomCommissionCents)}
                     </span>
                   </div>
                   {roomWinReason && (
@@ -845,7 +841,6 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
   // DOWNHILL 3D LOBBY VIEW
   // ============================================================================
   const prizePreviewCents = Math.round(stakeCents * 2 * 0.9);
-  const feePreviewCents = Math.round(stakeCents * 2 * 0.1);
 
   return (
     <section className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
@@ -889,7 +884,7 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#FACC15] px-3 py-1.5 text-xs font-black text-black hover:bg-yellow-300"
             >
               <Wallet className="h-3.5 w-3.5" />
-              <span>Depositar na Carteira</span>
+              <span>{t('wallet.rechargeNow')}</span>
             </button>
           )}
         </div>
@@ -898,14 +893,14 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5 lg:col-span-7">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-black text-white uppercase">Criar Sala Downhill 3D</h2>
+            <h2 className="text-base font-black text-white uppercase">
+              {t('game.createRoomTitle', { game: t('games.downhill.short') })}
+            </h2>
             <span className="text-xs font-semibold text-zinc-400">
-              {wsConnected ? 'Online' : 'Conectando...'}
+              {wsConnected ? t('game.serverOnline') : t('game.connecting')}
             </span>
           </div>
-          <p className="mt-1 text-xs text-zinc-400">
-            Desça a montanha desviando de pedras e saltando rampas de madeira! Quem cruzar a chegada primeiro leva o prêmio.
-          </p>
+          <p className="mt-1 text-xs text-zinc-400">{t('games.downhill.desc')}</p>
 
           <div className="mt-4">
             <StakeSelector
@@ -919,15 +914,17 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
 
           <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-3.5 text-xs">
             <div>
-              <span className="block text-zinc-400">Prêmio do Vencedor (90%)</span>
-              <span className="mt-0.5 block font-mono text-lg font-black text-emerald-400 tabular-nums">
-                {formatMoney(prizePreviewCents)}
+              <span className="block text-zinc-400">
+                {t('stake.potBreakdown', { entry: formatMoney(stakeCents) })}
+              </span>
+              <span className="mt-0.5 block font-mono text-lg font-black text-white tabular-nums">
+                {formatMoney(stakeCents)}
               </span>
             </div>
             <div>
-              <span className="block text-zinc-400">Taxa ADM (10% → Carteira ADM)</span>
-              <span className="mt-0.5 block font-mono text-lg font-black text-amber-400 tabular-nums">
-                {formatMoney(feePreviewCents)}
+              <span className="block text-zinc-400">{t('stake.winnerPrize')}</span>
+              <span className="mt-0.5 block font-mono text-lg font-black text-emerald-400 tabular-nums">
+                {formatMoney(prizePreviewCents)}
               </span>
             </div>
           </div>
@@ -938,20 +935,20 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
             className="mt-5 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#FACC15] px-5 py-3 text-sm font-black text-black transition-colors hover:bg-yellow-300"
           >
             <Flag className="h-4 w-4" />
-            <span>Criar Sala Downhill 3D ({formatMoney(stakeCents)})</span>
+            <span>{t('game.createOnlineRoom', { stake: formatMoney(stakeCents) })}</span>
           </button>
         </div>
 
         <div className="space-y-5 lg:col-span-5">
           <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5">
-            <h2 className="text-sm font-black text-white uppercase">Entrar por Código</h2>
+            <h2 className="text-sm font-black text-white uppercase">{t('game.joinWithCode')}</h2>
             <div className="mt-3 flex gap-2">
               <input
                 type="text"
                 maxLength={6}
                 value={joinCode}
                 onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                placeholder="Ex: 5192"
+                placeholder={t('game.enterCodePlaceholder')}
                 className="flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 font-mono text-sm font-bold tracking-widest text-white uppercase placeholder:text-zinc-600 focus:border-[#FACC15] focus:outline-none"
               />
               <button
@@ -959,7 +956,7 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
                 onClick={() => handleJoinRoom(joinCode)}
                 className="rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-black text-slate-950 hover:bg-emerald-400"
               >
-                Entrar
+                {t('rooms.enter')}
               </button>
             </div>
           </div>
@@ -967,14 +964,14 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
           <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-black text-white uppercase">
-                Salas Abertas ({openRooms.length})
+                {t('rooms.waitingTables', { count: openRooms.length })}
               </h2>
               <Users className="h-4 w-4 text-[#FACC15]" />
             </div>
 
             {openRooms.length === 0 ? (
               <p className="mt-4 rounded-xl border border-zinc-800/80 bg-zinc-950 p-4 text-center text-xs text-zinc-400">
-                Nenhuma sala de Downhill 3D aguardando no momento. Crie uma sala ou teste a montanha no modo Solo!
+                {t('rooms.emptyTitle')}
               </p>
             ) : (
               <div className="mt-3 space-y-2.5">
@@ -986,11 +983,10 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
                     <div className="min-w-0">
                       <p className="truncate text-sm font-bold text-white">{r.hostName}</p>
                       <p className="text-xs text-zinc-400">
-                        Aposta:{' '}
                         <span className="font-mono font-bold text-[#FACC15] tabular-nums">
                           {formatMoney(r.stakeCents)}
                         </span>{' '}
-                        • Código <span className="font-mono text-zinc-300">{r.code}</span>
+                        • <span className="font-mono text-zinc-300">#{r.code}</span>
                       </p>
                     </div>
                     <button
@@ -999,7 +995,7 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
                       disabled={Boolean(user && r.hostUserId === user.id)}
                       className="shrink-0 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-black text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
                     >
-                      {user && r.hostUserId === user.id ? 'Sua Sala' : 'Descer'}
+                      {user && r.hostUserId === user.id ? t('rooms.yourRoom') : t('rooms.enter')}
                     </button>
                   </div>
                 ))}

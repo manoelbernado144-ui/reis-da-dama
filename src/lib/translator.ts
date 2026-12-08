@@ -1,7 +1,10 @@
-import type { LangCode } from '../types';
+import type { CurrencyCode, LangCode } from '../types';
 
 export interface SupportedLanguageMeta {
   code: LangCode;
+  countryCode: string;
+  countryName: string;
+  defaultCurrency: CurrencyCode;
   flag: string;
   label: string;
   shortLabel: string;
@@ -9,22 +12,22 @@ export interface SupportedLanguageMeta {
 }
 
 export const SUPPORTED_LANGUAGES: SupportedLanguageMeta[] = [
-  { code: 'pt', flag: '🇧🇷', label: 'Português (Brasil)', shortLabel: 'PT', dir: 'ltr' },
-  { code: 'en', flag: '🇺🇸', label: 'English (USA)', shortLabel: 'EN', dir: 'ltr' },
-  { code: 'es', flag: '🇪🇸', label: 'Español', shortLabel: 'ES', dir: 'ltr' },
-  { code: 'fr', flag: '🇫🇷', label: 'Français', shortLabel: 'FR', dir: 'ltr' },
-  { code: 'de', flag: '🇩🇪', label: 'Deutsch', shortLabel: 'DE', dir: 'ltr' },
-  { code: 'it', flag: '🇮🇹', label: 'Italiano', shortLabel: 'IT', dir: 'ltr' },
-  { code: 'ru', flag: '🇷🇺', label: 'Русский', shortLabel: 'RU', dir: 'ltr' },
-  { code: 'zh', flag: '🇨🇳', label: '中文', shortLabel: 'ZH', dir: 'ltr' },
-  { code: 'ja', flag: '🇯🇵', label: '日本語', shortLabel: 'JA', dir: 'ltr' },
-  { code: 'ko', flag: '🇰🇷', label: '한국어', shortLabel: 'KO', dir: 'ltr' },
-  { code: 'ar', flag: '🇸🇦', label: 'العربية', shortLabel: 'AR', dir: 'rtl' },
-  { code: 'hi', flag: '🇮🇳', label: 'हिन्दी', shortLabel: 'HI', dir: 'ltr' },
-  { code: 'tr', flag: '🇹🇷', label: 'Türkçe', shortLabel: 'TR', dir: 'ltr' },
-  { code: 'nl', flag: '🇳🇱', label: 'Nederlands', shortLabel: 'NL', dir: 'ltr' },
-  { code: 'pl', flag: '🇵🇱', label: 'Polski', shortLabel: 'PL', dir: 'ltr' },
-  { code: 'uk', flag: '🇺🇦', label: 'Українська', shortLabel: 'UK', dir: 'ltr' },
+  { code: 'pt', countryCode: 'BR', countryName: 'Brasil', defaultCurrency: 'BRL', flag: '🇧🇷', label: 'Português (Brasil)', shortLabel: 'PT', dir: 'ltr' },
+  { code: 'en', countryCode: 'US', countryName: 'USA / International', defaultCurrency: 'USD', flag: '🇺🇸', label: 'English (USA)', shortLabel: 'EN', dir: 'ltr' },
+  { code: 'es', countryCode: 'ES', countryName: 'España / LatAm', defaultCurrency: 'USD', flag: '🇪🇸', label: 'Español', shortLabel: 'ES', dir: 'ltr' },
+  { code: 'fr', countryCode: 'FR', countryName: 'France', defaultCurrency: 'USD', flag: '🇫🇷', label: 'Français', shortLabel: 'FR', dir: 'ltr' },
+  { code: 'de', countryCode: 'DE', countryName: 'Deutschland', defaultCurrency: 'USD', flag: '🇩🇪', label: 'Deutsch', shortLabel: 'DE', dir: 'ltr' },
+  { code: 'it', countryCode: 'IT', countryName: 'Italia', defaultCurrency: 'USD', flag: '🇮🇹', label: 'Italiano', shortLabel: 'IT', dir: 'ltr' },
+  { code: 'ru', countryCode: 'RU', countryName: 'Россия', defaultCurrency: 'USD', flag: '🇷🇺', label: 'Русский', shortLabel: 'RU', dir: 'ltr' },
+  { code: 'zh', countryCode: 'CN', countryName: '中国', defaultCurrency: 'USD', flag: '🇨🇳', label: '中文', shortLabel: 'ZH', dir: 'ltr' },
+  { code: 'ja', countryCode: 'JP', countryName: '日本', defaultCurrency: 'USD', flag: '🇯🇵', label: '日本語', shortLabel: 'JA', dir: 'ltr' },
+  { code: 'ko', countryCode: 'KR', countryName: '대한민국', defaultCurrency: 'USD', flag: '🇰🇷', label: '한국어', shortLabel: 'KO', dir: 'ltr' },
+  { code: 'ar', countryCode: 'SA', countryName: 'العربية', defaultCurrency: 'USD', flag: '🇸🇦', label: 'العربية', shortLabel: 'AR', dir: 'rtl' },
+  { code: 'hi', countryCode: 'IN', countryName: 'India', defaultCurrency: 'USD', flag: '🇮🇳', label: 'हिन्दी', shortLabel: 'HI', dir: 'ltr' },
+  { code: 'tr', countryCode: 'TR', countryName: 'Türkiye', defaultCurrency: 'USD', flag: '🇹🇷', label: 'Türkçe', shortLabel: 'TR', dir: 'ltr' },
+  { code: 'nl', countryCode: 'NL', countryName: 'Nederland', defaultCurrency: 'USD', flag: '🇳🇱', label: 'Nederlands', shortLabel: 'NL', dir: 'ltr' },
+  { code: 'pl', countryCode: 'PL', countryName: 'Polska', defaultCurrency: 'USD', flag: '🇵🇱', label: 'Polski', shortLabel: 'PL', dir: 'ltr' },
+  { code: 'uk', countryCode: 'UA', countryName: 'Україна', defaultCurrency: 'USD', flag: '🇺🇦', label: 'Українська', shortLabel: 'UK', dir: 'ltr' },
 ];
 
 export const VALID_LANG_SET = new Set<LangCode>(SUPPORTED_LANGUAGES.map((l) => l.code));
@@ -35,6 +38,19 @@ export function isValidLangCode(value: unknown): value is LangCode {
 
 export function getLangMeta(code: LangCode): SupportedLanguageMeta {
   return SUPPORTED_LANGUAGES.find((l) => l.code === code) || SUPPORTED_LANGUAGES[0];
+}
+
+export function getLangFromCountryCode(countryCode: string | null | undefined): LangCode | null {
+  if (!countryCode) return null;
+  const upper = countryCode.trim().toUpperCase();
+  const exact = SUPPORTED_LANGUAGES.find((l) => l.countryCode === upper);
+  if (exact) return exact.code;
+  if (['MX', 'AR', 'CO', 'CL', 'PE', 'UY', 'PY', 'BO', 'EC', 'VE', 'CR', 'PA', 'DO', 'GT', 'HN', 'SV', 'NI', 'PR'].includes(upper)) {
+    return 'es';
+  }
+  if (['PT', 'AO', 'MZ', 'CV'].includes(upper)) return 'pt';
+  if (['GB', 'CA', 'AU', 'NZ', 'IE', 'INTL'].includes(upper)) return 'en';
+  return null;
 }
 
 export function makePlayerAvatar(

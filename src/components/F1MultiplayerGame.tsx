@@ -18,6 +18,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
+import { useI18n } from '../lib/i18n';
 import {
   F1_DEFAULT_BRL_PER_USD,
   F1_MIN_BET_BRL,
@@ -150,6 +151,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   onArenaActiveChange,
 }) => {
   const { currency: systemCurrency, exchangeRate: systemExchangeRate } = useCurrency();
+  const { t } = useI18n();
   const liveBrlPerUsd = useMemo(
     () => sanitizeF1Rate(systemExchangeRate || F1_DEFAULT_BRL_PER_USD),
     [systemExchangeRate],
@@ -165,7 +167,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   const [newRoomName, setNewRoomName] = useState('');
   const [createCurrency, setCreateCurrency] = useState<F1BetCurrency>(accountCurrency);
   const [createBetInput, setCreateBetInput] = useState<string>(
-    accountCurrency === 'USD' ? '5.00' : '3,00',
+    accountCurrency === 'USD' ? '5.00' : '2,00',
   );
   const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -862,7 +864,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   // ============================================================================
   function handleSwitchCreateCurrency(nextCurr: F1BetCurrency) {
     setCreateCurrency(nextCurr);
-    setCreateBetInput(nextCurr === 'USD' ? '5.00' : '3,00');
+    setCreateBetInput(nextCurr === 'USD' ? '5.00' : '2,00');
     setError(null);
     setShowWalletCta(false);
   }
@@ -1342,7 +1344,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
           oppName={leaderName}
           myPct={myPct}
           oppPct={oppPct}
-          exitLabel={isFinished ? 'Voltar ao Lobby' : 'Sair da Corrida'}
+          exitLabel={isFinished ? t('game.backToLobby') : t('game.leaveRace')}
           onExit={() => void handleLeaveRoom()}
           muted={muted}
           onToggleMute={() => {
@@ -1519,22 +1521,8 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                       {formatF1Usd(resolvedPrize.winnerPrizeUsd)}
                     </span>
                   </div>
-                  <div className="mt-1 text-[11px] text-zinc-300">
-                    Pote Total:{' '}
-                    <span className="font-mono font-bold text-white">
-                      {formatF1Currency(resolvedPrize.grossPotRoom, resolvedPrize.roomCurrency)}
-                    </span>{' '}
-                    · Taxa da Casa (10%):{' '}
-                    <span className="font-mono font-bold text-[#FACC15]">
-                      {formatF1Currency(resolvedPrize.houseFeeRoom, resolvedPrize.roomCurrency)}
-                    </span>{' '}
-                    · Vencedor (90%):{' '}
-                    <span className="font-mono font-bold text-emerald-300">
-                      {formatF1Currency(resolvedPrize.winnerPrizeRoom, resolvedPrize.roomCurrency)}
-                    </span>
-                  </div>
                   <div className="mt-0.5 text-[11px] text-zinc-400">
-                    Conversão automática (1 USD = R$ {resolvedPrize.exchangeRate.toFixed(2).replace('.', ',')})
+                    1 USD = R$ {resolvedPrize.exchangeRate.toFixed(2).replace('.', ',')}
                   </div>
                   {iWon && payoutCreditedMsg && (
                     <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/20 px-3 py-1 text-xs font-bold text-emerald-200">
@@ -1943,16 +1931,14 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
             className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs font-bold text-zinc-200 hover:bg-zinc-900"
           >
             <ArrowLeft className="h-4 w-4" />
-            <span>Voltar</span>
+            <span>{t('game.back')}</span>
           </button>
           <div>
             <h1 className="font-display text-2xl font-black tracking-wide text-white uppercase sm:text-3xl">
-              FÓRMULA 1 <span className="text-red-500">GRAND PRIX</span>{' '}
+              {t('games.f1.title').replace(/^\d+\.\s*/, '')}{' '}
               <span className="text-[#FACC15]">8P</span>
             </h1>
-            <p className="text-xs text-zinc-400">
-              Apostas Globais em R$ e $ • Até 8 pilotos simultâneos • Conversão automática na entrada e premiação
-            </p>
+            <p className="text-xs text-zinc-400">{t('games.f1.desc')}</p>
           </div>
         </div>
 
@@ -1973,7 +1959,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-red-500/50 bg-red-600/20 px-4 py-2 text-xs font-black text-red-200 uppercase transition-colors hover:bg-red-600/30"
           >
             <Play className="h-4 w-4" />
-            <span>Treino Solo (IA)</span>
+            <span>SOLO AI</span>
           </button>
         </div>
       </div>
@@ -1988,7 +1974,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#FACC15] px-3 py-1.5 text-xs font-black text-black hover:bg-[#EAB308]"
             >
               <Wallet className="h-3.5 w-3.5" />
-              <span>Recarregar Carteira</span>
+              <span>{t('wallet.rechargeNow')}</span>
             </button>
           )}
         </div>
@@ -1998,9 +1984,11 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
         {/* Create New 8-Player Global Betting Room */}
         <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5 lg:col-span-5">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-black text-white uppercase">Criar Nova Sala F1</h2>
+            <h2 className="text-base font-black text-white uppercase">
+              {t('game.createRoomTitle', { game: t('games.f1.short') })}
+            </h2>
             <span className="rounded-md bg-[#FACC15]/15 px-2 py-0.5 font-mono text-[11px] font-black text-[#FACC15]">
-              ATÉ {F1_MAX_PLAYERS} PILOTOS
+              {F1_MAX_PLAYERS}P MAX
             </span>
           </div>
           <p className="mt-1 text-xs text-zinc-400">
@@ -2024,7 +2012,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                       : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700'
                   }`}
                 >
-                  <span>Real (R$) · Mín. R$ 3</span>
+                  <span>Real (R$) · Mín. R$ 2</span>
                 </button>
                 <button
                   type="button"
@@ -2044,7 +2032,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
             <div>
               <div className="flex items-center justify-between">
                 <label htmlFor="f1-bet-amount" className="text-xs font-semibold text-zinc-300">
-                  Valor de Entrada ({createCurrency === 'USD' ? 'Mín. $ 5.00' : 'Mín. R$ 3,00'})
+                  Valor de Entrada ({createCurrency === 'USD' ? 'Mín. $ 5.00' : 'Mín. R$ 2,00'})
                 </label>
                 <span className="font-mono text-[11px] font-bold text-[#FACC15]">
                   {createDualPreview.combined}
@@ -2093,7 +2081,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                     setError(null);
                     setShowWalletCta(false);
                   }}
-                  placeholder={createCurrency === 'USD' ? '5.00' : '3,00'}
+                  placeholder={createCurrency === 'USD' ? '5.00' : '2,00'}
                   className={`font-mono w-full rounded-xl border bg-zinc-950 py-2.5 pr-4 pl-11 text-base font-black text-white focus:outline-none ${
                     !createValidation.valid
                       ? 'border-red-500/70 focus:border-red-400'
@@ -2154,8 +2142,8 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
               <Plus className="h-4 w-4" />
               <span>
                 {busyAction
-                  ? 'Criando Sala...'
-                  : `Criar Sala (${createDualPreview.primary})`}
+                  ? t('game.creatingRoom')
+                  : t('game.createOnlineRoom', { stake: createDualPreview.primary })}
               </span>
             </button>
           </form>
@@ -2167,13 +2155,13 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
             <div className="flex items-center gap-2">
               <Users className="h-4 w-4 text-[#FACC15]" />
               <h2 className="text-base font-black text-white uppercase">
-                Salas Abertas Globais ({openRooms.length})
+                {t('rooms.waitingTables', { count: openRooms.length })}
               </h2>
             </div>
             <div className="flex items-center gap-2">
               {user && (
                 <span className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] font-bold text-zinc-300">
-                  Saldo:{' '}
+                  {t('wallet.balanceShort')}:{' '}
                   <strong className="text-[#FACC15]">
                     {formatF1Currency(myBalanceInAccountCurrency, accountCurrency)}
                   </strong>
@@ -2185,24 +2173,23 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-bold text-zinc-300 hover:border-zinc-700 hover:text-white"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loadingRooms ? 'animate-spin' : ''}`} />
-                <span>Atualizar</span>
+                <span>{t('rooms.refresh')}</span>
               </button>
             </div>
           </div>
 
           {loadingRooms ? (
             <div className="rounded-xl border border-zinc-800 bg-zinc-950 py-10 text-center text-xs text-zinc-400">
-              Carregando salas globais de Fórmula 1...
+              {t('game.connecting')}
             </div>
           ) : openRooms.length === 0 ? (
             <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/60 px-4 py-10 text-center">
               <Flag className="mx-auto h-8 w-8 text-zinc-600" />
               <p className="mt-2 text-sm font-bold text-zinc-300">
-                Nenhuma sala aberta no momento
+                {t('rooms.emptyTitle')}
               </p>
               <p className="mt-1 text-xs text-zinc-500">
-                Crie uma sala em R$ (mín. {formatF1Brl(getF1MinBet('BRL'))}) ou $ (mín.{' '}
-                {formatF1Usd(getF1MinBet('USD'))}) para correr com até 8 pilotos do mundo todo.
+                {t('rooms.emptyDesc')}
               </p>
             </div>
           ) : (

@@ -32,17 +32,20 @@ function currencySymbolForLang(code: LangCode): 'R$' | 'US$' {
 export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = ({
   alertCount,
   alerts,
-  alertsTitle = 'Notificações',
-  emptyAlertsText = 'Nenhuma notificação no momento.',
+  alertsTitle,
+  emptyAlertsText,
   onMarkAllRead,
   footerActionLabel,
   onFooterAction,
   token = null,
 }) => {
   const { lang, currentOption, setLanguage, t } = useI18n();
-  const { currencySymbol, setCurrencyPreference } = useCurrency();
+  const { currencySymbol, setLocaleCurrency } = useCurrency();
   const [openMenu, setOpenMenu] = useState<'none' | 'bell' | 'globe'>('none');
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const resolvedAlertsTitle = alertsTitle || t('notif.title');
+  const resolvedEmptyAlertsText = emptyAlertsText || t('notif.empty');
 
   useEffect(() => {
     if (openMenu === 'none') return;
@@ -69,8 +72,9 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
   const badgeText = alertCount > 99 ? '99+' : String(Math.max(0, alertCount));
 
   function handleSelectLanguage(code: LangCode) {
-    void setLanguage(code, token);
-    setCurrencyPreference(code === 'pt' ? 'BRL' : 'USD');
+    const opt = LANGUAGE_OPTIONS.find((item) => item.code === code) || LANGUAGE_OPTIONS[0];
+    setLocaleCurrency(opt.countryCode, opt.defaultCurrency);
+    void setLanguage(opt.code, token);
     setOpenMenu('none');
   }
 
@@ -80,10 +84,10 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
       <button
         type="button"
         onClick={() => setOpenMenu((prev) => (prev === 'bell' ? 'none' : 'bell'))}
-        aria-label={`${alertsTitle}${alertCount > 0 ? ` (${alertCount})` : ''}`}
+        aria-label={`${resolvedAlertsTitle}${alertCount > 0 ? ` (${alertCount})` : ''}`}
         aria-expanded={openMenu === 'bell'}
         aria-haspopup="dialog"
-        title={alertsTitle}
+        title={resolvedAlertsTitle}
         className={`relative flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-lg border transition-colors sm:h-[40px] sm:w-[40px] ${
           openMenu === 'bell'
             ? 'border-[#FACC15] bg-[#FACC15]/15 text-[#FACC15]'
@@ -98,14 +102,14 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
         )}
       </button>
 
-      {/* 2. Language Globe Button right next to the Bell */}
+      {/* 2. Country / Language Globe Button right next to the Bell */}
       <button
         type="button"
         onClick={() => setOpenMenu((prev) => (prev === 'globe' ? 'none' : 'globe'))}
-        aria-label={`${t('nav.settings')}: ${currentOption.label} (${currencySymbol})`}
+        aria-label={`${t('notif.selectCountryLang')}: ${currentOption.countryName} · ${currentOption.label} (${currencySymbol})`}
         aria-expanded={openMenu === 'globe'}
         aria-haspopup="listbox"
-        title={`${currentOption.label} · ${currencySymbol}`}
+        title={`${currentOption.countryName} · ${currentOption.label} · ${currencySymbol}`}
         className={`flex h-[38px] shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs font-bold transition-colors sm:h-[40px] sm:px-2.5 ${
           openMenu === 'globe'
             ? 'border-[#FACC15] bg-[#FACC15]/15 text-[#FACC15]'
@@ -123,14 +127,14 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
       {openMenu === 'bell' && (
         <div
           role="dialog"
-          aria-label={alertsTitle}
+          aria-label={resolvedAlertsTitle}
           className="fixed top-[60px] right-3 z-50 w-[min(340px,calc(100vw-24px))] overflow-hidden rounded-xl border border-zinc-800 bg-[#0D0D0F] shadow-2xl sm:absolute sm:top-full sm:right-0 sm:mt-2 sm:w-80"
         >
           <div className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5">
             <div className="flex items-center gap-2">
               <Bell className="h-4 w-4 text-[#FACC15]" />
               <span className="text-xs font-extrabold tracking-wide text-white uppercase">
-                {alertsTitle}
+                {resolvedAlertsTitle}
               </span>
               {alertCount > 0 && (
                 <span className="font-mono-num rounded bg-red-600/20 px-1.5 py-0.5 text-[10px] font-extrabold text-red-300 tabular-nums">
@@ -153,7 +157,7 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
               <button
                 type="button"
                 onClick={() => setOpenMenu('none')}
-                aria-label="Fechar"
+                aria-label={t('settings.close')}
                 className="rounded p-1 text-zinc-400 hover:bg-zinc-900 hover:text-white"
               >
                 <X className="h-3.5 w-3.5" />
@@ -164,7 +168,7 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
           <div className="max-h-80 overflow-y-auto divide-y divide-zinc-800/70">
             {alerts.length === 0 ? (
               <div className="px-4 py-8 text-center text-xs text-zinc-400">
-                {emptyAlertsText}
+                {resolvedEmptyAlertsText}
               </div>
             ) : (
               alerts.map((item) => {
@@ -224,28 +228,31 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
         </div>
       )}
 
-      {/* Language Globe Dropdown Menu */}
+      {/* Country / Language Globe Dropdown Menu */}
       {openMenu === 'globe' && (
         <div
           role="listbox"
           aria-label={t('settings.title')}
-          className="fixed top-[60px] right-3 z-50 w-[min(290px,calc(100vw-24px))] overflow-hidden rounded-xl border border-zinc-800 bg-[#0D0D0F] shadow-2xl sm:absolute sm:top-full sm:right-0 sm:mt-2 sm:w-72"
+          className="fixed top-[60px] right-3 z-50 w-[min(300px,calc(100vw-24px))] overflow-hidden rounded-xl border border-zinc-800 bg-[#0D0D0F] shadow-2xl sm:absolute sm:top-full sm:right-0 sm:mt-2 sm:w-76"
         >
-          <div className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5">
-            <div className="flex items-center gap-2">
-              <Globe className="h-4 w-4 text-[#FACC15]" />
-              <span className="text-xs font-extrabold tracking-wide text-white uppercase">
-                {t('settings.title')} · {currencySymbol}
-              </span>
+          <div className="border-b border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Globe className="h-4 w-4 text-[#FACC15]" />
+                <span className="text-xs font-extrabold tracking-wide text-white uppercase">
+                  {t('settings.title')} · {currencySymbol}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOpenMenu('none')}
+                aria-label={t('settings.close')}
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-900 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setOpenMenu('none')}
-              aria-label="Fechar"
-              className="rounded p-1 text-zinc-400 hover:bg-zinc-900 hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <div className="mt-1 text-[10px] text-zinc-400">{t('notif.countrySyncHint')}</div>
           </div>
 
           <div className="max-h-[360px] overflow-y-auto p-1.5">
@@ -259,7 +266,7 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
                   role="option"
                   aria-selected={active}
                   onClick={() => handleSelectLanguage(opt.code)}
-                  className={`flex min-h-[40px] w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                  className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors ${
                     active
                       ? 'bg-[#FACC15] text-black'
                       : 'text-zinc-100 hover:bg-zinc-900'
@@ -267,7 +274,16 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
                     <span className="shrink-0 text-base leading-none">{opt.flag}</span>
-                    <span className="truncate text-xs font-bold">{opt.label}</span>
+                    <span className="min-w-0">
+                      <span className="block truncate text-xs font-bold">{opt.countryName}</span>
+                      <span
+                        className={`block truncate text-[10px] ${
+                          active ? 'text-black/75' : 'text-zinc-400'
+                        }`}
+                      >
+                        {opt.label}
+                      </span>
+                    </span>
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5">
                     <span

@@ -48,7 +48,7 @@ export const InviteModal: React.FC<InviteModalProps> = ({
 
   const inviteCode = user?.referralCode || '';
   const inviteUrl = inviteCode ? buildInviteUrl(inviteCode) : '';
-  const shareText = `Vem jogar comigo no REIS DA DAMA! Salas online entre jogadores reais: ${inviteUrl}`;
+  const shareText = t('invite.shareText', { url: inviteUrl });
   const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
 
   async function handleCopyLink() {
@@ -103,7 +103,7 @@ export const InviteModal: React.FC<InviteModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Fechar"
+            aria-label={t('settings.close')}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-white"
           >
             <X className="h-5 w-5" />

@@ -118,7 +118,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   onBalanceChanged,
   onRefreshUser,
 }) => {
-  const { formatMoney } = useCurrency();
+  const { currency, formatMoney } = useCurrency();
   const { t } = useI18n();
   const minimap = useMemo(() => getCircuitMinimapData(), []);
   const gameMode: RaceGameMode = mode;
@@ -143,7 +143,6 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   const [f1StartLights, setF1StartLights] = useState<number>(0);
   const [f1LightsOverlay, setF1LightsOverlay] = useState<'hidden' | 'red' | 'go'>('hidden');
   const [driftCountdown, setDriftCountdown] = useState<'hidden' | '3' | '2' | '1' | 'go'>('hidden');
-  const [customModelUrl, setCustomModelUrl] = useState<string>('');
   const [muted, setMuted] = useState(false);
   const [touchState, setTouchState] = useState<RaceControlsInput>({
     accelerate: false,
@@ -196,6 +195,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
             gameType: 'corrida',
             mode: 'online',
             stakeCents: pendingAutoCreateRef.current,
+            stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
             token,
           })
         );
@@ -311,7 +311,6 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   }, [activeRoomCode]);
 
   const inArena = Boolean(room || soloActive);
-  const activeCustomModelUrl = customModelUrl.trim() || null;
   const arenaSessionKey = room
     ? `pvp-${room.code}-${mySlot}-${gameMode}`
     : soloActive
@@ -339,7 +338,6 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
       totalLaps: room?.corrida?.totalLaps ?? TOTAL_LAPS,
       soloAiOpponent: !room && soloActive,
       gameMode,
-      customModelUrl: activeCustomModelUrl,
       callbacks: {
         onHudUpdate: (snapshot) => {
           setHud(snapshot);
@@ -622,6 +620,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
         gameType: 'corrida',
         mode: 'online',
         stakeCents,
+        stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
         token,
       })
     );
@@ -724,7 +723,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
         ? room.p1Name || 'Piloto 1'
         : room.p2Name || 'Piloto 2'
       : myName;
-    const roomCommissionCents = room ? Math.max(0, room.stakeCents * 2 - room.payoutCents) : 0;
+    // Winner prize is already computed server-side with internal platform fee applied
     const roomWinReason = room?.corrida?.winReason || null;
 
     const soloMultiplier = Number(
@@ -1068,15 +1067,9 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
               {room && (
                 <div className="mt-4 space-y-2 rounded-xl border border-slate-800 bg-slate-900 p-4 text-left text-xs">
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-400">Prêmio creditado ao vencedor:</span>
+                    <span className="text-slate-400">{t('stake.winnerPrize')}</span>
                     <span className="font-mono text-sm font-black text-emerald-400 tabular-nums">
                       {formatMoney(room.payoutCents)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-400">Taxa ADM (10% → Carteira ADM):</span>
-                    <span className="font-mono font-bold text-amber-400 tabular-nums">
-                      {formatMoney(roomCommissionCents)}
                     </span>
                   </div>
                   {roomWinReason && (
@@ -1133,7 +1126,6 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   // LOBBY VIEW (CREATE / JOIN PVP RACE ROOM OR TEST DRIVE SOLO)
   // ============================================================================
   const prizePreviewCents = Math.round(stakeCents * 2 * 0.9);
-  const feePreviewCents = Math.round(stakeCents * 2 * 0.1);
 
   return (
     <section className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
@@ -1196,7 +1188,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#FACC15] px-3 py-1.5 text-xs font-black text-black hover:bg-yellow-300"
             >
               <Wallet className="h-3.5 w-3.5" />
-              <span>Depositar na Carteira</span>
+              <span>{t('wallet.rechargeNow')}</span>
             </button>
           )}
         </div>
@@ -1206,14 +1198,14 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
         {/* Create Room Card */}
         <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5 lg:col-span-7">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-black text-white uppercase">Criar Sala de Corrida 3D</h2>
+            <h2 className="text-base font-black text-white uppercase">
+              {t('game.createRoomTitle', { game: t('games.corrida.short') })}
+            </h2>
             <span className="text-xs font-semibold text-zinc-400">
-              {wsConnected ? 'Online' : 'Conectando...'}
+              {wsConnected ? t('game.serverOnline') : t('game.connecting')}
             </span>
           </div>
-          <p className="mt-1 text-xs text-zinc-400">
-            Escolha o valor da aposta. Assim que o 2º piloto entrar, inicia a contagem sincronizada (3, 2, 1, JÁ!).
-          </p>
+          <p className="mt-1 text-xs text-zinc-400">{t('games.corrida.desc')}</p>
 
           <div className="mt-4">
             <StakeSelector
@@ -1227,15 +1219,17 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
 
           <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-3.5 text-xs">
             <div>
-              <span className="block text-zinc-400">Prêmio do Vencedor (90%)</span>
-              <span className="mt-0.5 block font-mono text-lg font-black text-emerald-400 tabular-nums">
-                {formatMoney(prizePreviewCents)}
+              <span className="block text-zinc-400">
+                {t('stake.potBreakdown', { entry: formatMoney(stakeCents) })}
+              </span>
+              <span className="mt-0.5 block font-mono text-lg font-black text-white tabular-nums">
+                {formatMoney(stakeCents)}
               </span>
             </div>
             <div>
-              <span className="block text-zinc-400">Taxa ADM (10% → Carteira ADM)</span>
-              <span className="mt-0.5 block font-mono text-lg font-black text-amber-400 tabular-nums">
-                {formatMoney(feePreviewCents)}
+              <span className="block text-zinc-400">{t('stake.winnerPrize')}</span>
+              <span className="mt-0.5 block font-mono text-lg font-black text-emerald-400 tabular-nums">
+                {formatMoney(prizePreviewCents)}
               </span>
             </div>
           </div>
@@ -1246,50 +1240,28 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
             className="mt-5 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#FACC15] px-5 py-3 text-sm font-black text-black transition-colors hover:bg-yellow-300"
           >
             <Flag className="h-4 w-4" />
-            <span>Criar Sala Corrida 3D ({formatMoney(stakeCents)})</span>
+            <span>{t('game.createOnlineRoom', { stake: formatMoney(stakeCents) })}</span>
           </button>
 
-          <div className="mt-4 space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-3 text-[11px] text-zinc-400">
-            <div>
-              <strong className="text-zinc-200">
-                {gameMode === 'drift' ? 'Controles Underground Drift:' : 'Controles Fórmula 1:'}
-              </strong>{' '}
-              {gameMode === 'drift'
-                ? 'Volante esportivo interativo à esquerda (arraste ou A/D), Pedais metálicos Freio/Acelerador (S/W) e Botão TURBO NOS acima dos pedais (Espaço/Shift).'
-                : 'Volante F1 interativo com LEDs RPM (arraste ou A/D), Pedais metálicos Freio/Acelerador (S/W) e Botão TURBO/ERS acima dos pedais (Espaço/Shift).'}
-            </div>
-            <div>
-              <label className="mb-1 block text-[10px] font-bold tracking-wider text-zinc-300 uppercase">
-                {gameMode === 'drift'
-                  ? 'URL opcional Carro Drift (.glb Supabase)'
-                  : 'URL opcional Ferrari F1 (.glb Supabase)'}
-              </label>
-              <input
-                type="url"
-                value={customModelUrl}
-                onChange={(e) => setCustomModelUrl(e.target.value)}
-                placeholder={
-                  gameMode === 'drift'
-                    ? 'https://...supabase.co/.../drift_car.glb'
-                    : 'https://...supabase.co/.../ferrari_f1.glb'
-                }
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-600 focus:border-cyan-400 focus:outline-none"
-              />
-            </div>
+          <div className="mt-4 rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-3 text-[11px] text-zinc-400">
+            <strong className="text-zinc-200">
+              {gameMode === 'drift' ? 'Underground Drift:' : 'Formula 1:'}
+            </strong>{' '}
+            A/D · W/S · Space/Shift (TURBO / ERS)
           </div>
         </div>
 
         {/* Join By Code + Open Rooms List */}
         <div className="space-y-5 lg:col-span-5">
           <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5">
-            <h2 className="text-sm font-black text-white uppercase">Entrar por Código</h2>
+            <h2 className="text-sm font-black text-white uppercase">{t('game.joinWithCode')}</h2>
             <div className="mt-3 flex gap-2">
               <input
                 type="text"
                 maxLength={6}
                 value={joinCode}
                 onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                placeholder="Ex: 4821"
+                placeholder={t('game.enterCodePlaceholder')}
                 className="flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 font-mono text-sm font-bold tracking-widest text-white uppercase placeholder:text-zinc-600 focus:border-[#FACC15] focus:outline-none"
               />
               <button
@@ -1297,7 +1269,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
                 onClick={() => handleJoinRoom(joinCode)}
                 className="rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-black text-slate-950 hover:bg-emerald-400"
               >
-                Entrar
+                {t('rooms.enter')}
               </button>
             </div>
           </div>
@@ -1305,7 +1277,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
           <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-black text-white uppercase">
-                Salas Abertas ({openRooms.length})
+                {t('rooms.waitingTables', { count: openRooms.length })}
               </h2>
               <Users className="h-4 w-4 text-[#FACC15]" />
             </div>

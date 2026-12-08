@@ -4,16 +4,17 @@ CREATE TABLE IF NOT EXISTS public.f1_rooms (
   name TEXT NOT NULL DEFAULT 'Grande Prêmio F1',
   status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'racing', 'finished')),
   max_players INTEGER NOT NULL DEFAULT 8,
-  bet_amount NUMERIC(10, 2) NOT NULL DEFAULT 3.00,
+  bet_amount NUMERIC(10, 2) NOT NULL DEFAULT 2.00,
   bet_currency TEXT NOT NULL DEFAULT 'BRL' CHECK (bet_currency IN ('BRL', 'USD')),
   exchange_rate NUMERIC(10, 4) NOT NULL DEFAULT 5.5000,
   host_id UUID,
   winner_id UUID,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK ((bet_currency = 'USD' AND bet_amount >= 5.00) OR (bet_currency = 'BRL' AND bet_amount >= 2.00))
 );
 
 -- Safely add global betting columns if f1_rooms already existed
-ALTER TABLE public.f1_rooms ADD COLUMN IF NOT EXISTS bet_amount NUMERIC(10, 2) NOT NULL DEFAULT 3.00;
+ALTER TABLE public.f1_rooms ADD COLUMN IF NOT EXISTS bet_amount NUMERIC(10, 2) NOT NULL DEFAULT 2.00;
 ALTER TABLE public.f1_rooms ADD COLUMN IF NOT EXISTS bet_currency TEXT NOT NULL DEFAULT 'BRL';
 ALTER TABLE public.f1_rooms ADD COLUMN IF NOT EXISTS exchange_rate NUMERIC(10, 4) NOT NULL DEFAULT 5.5000;
 

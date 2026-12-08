@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
 import { formatBrl } from '../lib/format';
-import { useI18n } from '../lib/i18n';
+import { getDateLocaleForLang, useI18n } from '../lib/i18n';
 import { supabase } from '../lib/supabase';
 import type { MatchHistoryRecord, User } from '../types';
 import { BADGE_META, PlayerAvatar, PlayerBadge, normalizeBadgeTier } from './PlayerBadge';
@@ -41,11 +41,11 @@ interface HistoryResponse {
   supabaseHistoryConnected?: boolean;
 }
 
-function formatDateTimePt(iso: string | null | undefined): string {
+function formatDateTimeLocale(iso: string | null | undefined, dateLocale: string): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleString('pt-BR', {
+  return d.toLocaleString(dateLocale, {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
@@ -104,7 +104,8 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
   onOpenLanguageSettings,
 }) => {
   const { currency, formatMoney } = useCurrency();
-  const { currentOption } = useI18n();
+  const { lang, currentOption, t } = useI18n();
+  const dateLocale = getDateLocaleForLang(lang);
   const [subTab, setSubTab] = useState<'perfil' | 'historico'>('perfil');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [photoFeedback, setPhotoFeedback] = useState<string | null>(null);
@@ -202,11 +203,11 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
     setPhotoFeedback(null);
 
     if (!file.type.startsWith('image/')) {
-      setPhotoError('Selecione uma foto da galeria (JPG, PNG ou WEBP).');
+      setPhotoError(t('profile.photoTypeError'));
       return;
     }
     if (file.size > 10 * 1024 * 1024) {
-      setPhotoError('A imagem selecionada é muito grande (máximo 10 MB).');
+      setPhotoError(t('profile.photoSizeError'));
       return;
     }
 
@@ -228,13 +229,13 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
         error?: string;
       };
       if (!res.ok || !data.user) {
-        setPhotoError(data.error || 'Erro ao salvar foto no Supabase Storage.');
+        setPhotoError(data.error || 'Error saving photo.');
         return;
       }
       onUserUpdated(data.user);
-      setPhotoFeedback('Foto atualizada com sucesso!');
+      setPhotoFeedback(t('profile.photoUpdated'));
     } catch (err) {
-      setPhotoError(err instanceof Error ? err.message : 'Erro ao enviar foto.');
+      setPhotoError(err instanceof Error ? err.message : 'Error uploading photo.');
     } finally {
       setUploadingPhoto(false);
     }
@@ -259,17 +260,15 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
             <Lock className="h-7 w-7" />
           </div>
           <h1 className="font-display mt-4 text-3xl font-extrabold text-white uppercase">
-            Perfil do Jogador
+            {t('profile.title')}
           </h1>
-          <p className="mt-2 text-sm text-zinc-400">
-            Entre na sua conta para personalizar sua foto, ver seu emblema do ranking e acompanhar seu histórico de partidas.
-          </p>
+          <p className="mt-2 text-sm text-zinc-400">{t('profile.loginPrompt')}</p>
           <button
             type="button"
             onClick={onRequireLogin}
             className="mt-6 min-h-[46px] rounded-lg bg-[#FACC15] px-6 text-sm font-extrabold text-black uppercase hover:bg-[#EAB308]"
           >
-            Entrar / Cadastrar
+            {t('profile.loginBtn')}
           </button>
         </div>
       </section>
@@ -296,11 +295,9 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-zinc-800 pb-5">
         <div>
           <h1 className="font-display text-3xl font-extrabold tracking-wide text-white uppercase sm:text-4xl">
-            Perfil do Jogador
+            {t('profile.title')}
           </h1>
-          <p className="mt-1 text-sm text-zinc-400">
-            Sua foto, emblema automático do ranking e histórico completo de partidas
-          </p>
+          <p className="mt-1 text-sm text-zinc-400">{t('profile.subtitle')}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -314,7 +311,7 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
             }`}
           >
             <UserIcon className="h-4 w-4" />
-            <span>Meu Perfil</span>
+            <span>{t('profile.tabProfile')}</span>
           </button>
           <button
             type="button"
@@ -329,7 +326,7 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
             }`}
           >
             <History className="h-4 w-4" />
-            <span>Histórico ({historyItems.length})</span>
+            <span>{t('profile.tabHistory', { count: historyItems.length })}</span>
           </button>
           {onOpenLanguageSettings && (
             <button
@@ -398,7 +395,9 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
                   className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#FACC15]/50 bg-[#FACC15]/10 px-3.5 text-xs font-extrabold text-[#FACC15] uppercase transition-colors hover:bg-[#FACC15] hover:text-black disabled:opacity-50"
                 >
                   <Camera className="h-3.5 w-3.5" />
-                  <span>{uploadingPhoto ? 'Enviando...' : 'Trocar Foto'}</span>
+                  <span>
+                    {uploadingPhoto ? t('profile.uploadingPhoto') : t('profile.changePhoto')}
+                  </span>
                 </button>
               </div>
 
@@ -422,7 +421,7 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
                     className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[11px] font-semibold text-zinc-300 hover:border-[#FACC15] hover:text-[#FACC15]"
                   >
                     {copiedId ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                    <span>{copiedId ? 'Copiado' : 'Copiar ID'}</span>
+                    <span>{copiedId ? t('profile.copiedId') : t('profile.copyId')}</span>
                   </button>
                 </div>
 
@@ -430,10 +429,12 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-bold text-white">
                       {badgeMeta.label}
-                      {user.rankPosition ? ` · ${user.rankPosition}º no Ranking` : ''}
+                      {user.rankPosition
+                        ? ` ${t('profile.rankPosition', { pos: user.rankPosition })}`
+                        : ''}
                     </span>
                     <span className="text-[11px] text-zinc-400">
-                      1º = OURO · 2º = PRATA · Demais = BRONZE
+                      {t('profile.badgeGuideShort')}
                     </span>
                   </div>
                 </div>
@@ -441,12 +442,12 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
             </div>
           </div>
 
-          {/* Stats, Pontos Fictícios & Saldo em R$ Grid */}
+          {/* Stats & Balance Grid */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-xl border border-[#FACC15]/40 bg-[#0D0D0F] p-5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold tracking-wider text-[#FACC15] uppercase">
-                  SALDO ({currency})
+                  {t('profile.balanceCardTitle', { currency })}
                 </span>
                 <Wallet className="h-4 w-4 text-[#FACC15]" />
               </div>
@@ -463,14 +464,14 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
                 onClick={() => onOpenWallet('deposit')}
                 className="mt-2 text-[11px] font-bold text-[#FACC15] hover:underline"
               >
-                Recarga &amp; Saque →
+                {t('profile.walletLink')}
               </button>
             </div>
 
             <div className="rounded-xl border border-amber-500/40 bg-[#0D0D0F] p-5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold tracking-wider text-amber-300 uppercase">
-                  SALDO FICTÍCIO (PONTOS)
+                  {t('profile.pointsCardTitle')}
                 </span>
                 <Award className="h-4 w-4 text-amber-400" />
               </div>
@@ -478,14 +479,14 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
                 {typeof user.points === 'number' ? user.points : totalWins * 3} pts
               </div>
               <div className="mt-1 text-[11px] text-zinc-400">
-                90% creditado na vitória · descontado na derrota (automático)
+                {t('profile.pointsCardDesc')}
               </div>
             </div>
 
             <div className="rounded-xl border border-emerald-500/30 bg-[#0D0D0F] p-5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold tracking-wider text-zinc-400 uppercase">
-                  Total de Vitórias
+                  {t('profile.totalWins')}
                 </span>
                 <Trophy className="h-4 w-4 text-emerald-400" />
               </div>
@@ -497,7 +498,7 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
             <div className="rounded-xl border border-red-500/30 bg-[#0D0D0F] p-5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold tracking-wider text-zinc-400 uppercase">
-                  Total de Derrotas
+                  {t('profile.totalLosses')}
                 </span>
                 <XCircle className="h-4 w-4 text-red-400" />
               </div>
@@ -507,30 +508,24 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
             </div>
           </div>
 
-          {/* Emblemas Automáticos Guide */}
+          {/* Automatic Badges Guide */}
           <div className="rounded-xl border border-zinc-800 bg-[#0D0D0F] p-5">
             <div className="flex items-center gap-2 text-sm font-extrabold text-white uppercase">
               <Award className="h-4 w-4 text-[#FACC15]" />
-              <span>Emblemas Automáticos por Ranking de Vitórias</span>
+              <span>{t('profile.badgesTitle')}</span>
             </div>
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="rounded-lg border border-[#FACC15]/40 bg-zinc-950 p-3.5">
                 <PlayerBadge tier="ouro" size="sm" showFullLabel />
-                <p className="mt-2 text-xs text-zinc-400">
-                  Concedido automaticamente ao <strong className="text-white">1º lugar</strong> do ranking de vitórias.
-                </p>
+                <p className="mt-2 text-xs text-zinc-400">{t('profile.goldDesc')}</p>
               </div>
               <div className="rounded-lg border border-slate-400/35 bg-zinc-950 p-3.5">
                 <PlayerBadge tier="prata" size="sm" showFullLabel />
-                <p className="mt-2 text-xs text-zinc-400">
-                  Concedido automaticamente ao <strong className="text-white">2º lugar</strong> do ranking de vitórias.
-                </p>
+                <p className="mt-2 text-xs text-zinc-400">{t('profile.silverDesc')}</p>
               </div>
               <div className="rounded-lg border border-amber-700/45 bg-zinc-950 p-3.5">
                 <PlayerBadge tier="bronze" size="sm" showFullLabel />
-                <p className="mt-2 text-xs text-zinc-400">
-                  Emblema de todos os demais jogadores competindo na arena.
-                </p>
+                <p className="mt-2 text-xs text-zinc-400">{t('profile.bronzeDesc')}</p>
               </div>
             </div>
           </div>
@@ -539,19 +534,19 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
 
       {subTab === 'historico' && (
         <div className="mt-6 space-y-5">
-          {/* Top Summary: Vitórias: X | Derrotas: Y | Taxa de vitória: % */}
+          {/* Top Summary */}
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#FACC15]/35 bg-[#0D0D0F] px-5 py-4">
             <div className="flex flex-wrap items-center gap-3 text-sm font-extrabold sm:gap-5 sm:text-base">
               <span className="text-emerald-400">
-                Vitórias: <span className="font-mono-num">{totalWins}</span>
+                {t('profile.summaryWins')} <span className="font-mono-num">{totalWins}</span>
               </span>
               <span className="text-zinc-700">|</span>
               <span className="text-red-400">
-                Derrotas: <span className="font-mono-num">{totalLosses}</span>
+                {t('profile.summaryLosses')} <span className="font-mono-num">{totalLosses}</span>
               </span>
               <span className="text-zinc-700">|</span>
               <span className="text-[#FACC15]">
-                Taxa de vitória: <span className="font-mono-num">{winRatePct}%</span>
+                {t('profile.summaryWinRate')} <span className="font-mono-num">{winRatePct}%</span>
               </span>
             </div>
 
@@ -566,7 +561,7 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
               <RefreshCw
                 className={`h-3.5 w-3.5 text-[#FACC15] ${historyLoading ? 'animate-spin' : ''}`}
               />
-              <span>Atualizar</span>
+              <span>{t('profile.refresh')}</span>
             </button>
           </div>
 
@@ -575,30 +570,30 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
             <table className="w-full min-w-[540px] border-collapse text-left text-xs sm:text-sm">
               <thead>
                 <tr className="border-b border-zinc-800 bg-zinc-950 text-xs font-bold tracking-wider text-zinc-400 uppercase">
-                  <th className="px-4 py-3.5">Data</th>
-                  <th className="px-4 py-3.5">Adversário</th>
-                  <th className="px-4 py-3.5 text-center">Resultado</th>
-                  <th className="px-4 py-3.5 text-right">Prêmio</th>
+                  <th className="px-4 py-3.5">{t('profile.colDate')}</th>
+                  <th className="px-4 py-3.5">{t('profile.colOpponent')}</th>
+                  <th className="px-4 py-3.5 text-center">{t('profile.colResult')}</th>
+                  <th className="px-4 py-3.5 text-right">{t('profile.colPrize')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800/80">
                 {historyLoading && !historyData ? (
                   <tr>
                     <td colSpan={4} className="px-4 py-8 text-center text-zinc-400">
-                      Carregando histórico de partidas...
+                      {t('profile.loadingHistory')}
                     </td>
                   </tr>
                 ) : historyItems.length === 0 ? (
                   <tr>
                     <td colSpan={4} className="px-4 py-10 text-center text-zinc-400">
-                      Nenhuma partida registrada ainda. Jogue uma partida online para inaugurar seu histórico!
+                      {t('profile.emptyHistory')}
                     </td>
                   </tr>
                 ) : (
                   historyItems.map((item) => (
                     <tr key={item.id} className="transition-colors hover:bg-zinc-900/50">
                       <td className="font-mono-num px-4 py-3.5 whitespace-nowrap text-zinc-300">
-                        {formatDateTimePt(item.data)}
+                        {formatDateTimeLocale(item.data, dateLocale)}
                       </td>
                       <td className="px-4 py-3.5">
                         <div className="font-semibold text-white">{item.adversario}</div>
@@ -609,15 +604,15 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
                       <td className="px-4 py-3.5 text-center whitespace-nowrap">
                         {item.resultado === 'vitoria' ? (
                           <span className="inline-flex items-center rounded border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-400 uppercase">
-                            Vitória
+                            {t('profile.resultWin')}
                           </span>
                         ) : item.resultado === 'derrota' ? (
                           <span className="inline-flex items-center rounded border border-red-500/40 bg-red-500/15 px-2.5 py-0.5 text-[11px] font-extrabold text-red-400 uppercase">
-                            Derrota
+                            {t('profile.resultLoss')}
                           </span>
                         ) : (
                           <span className="inline-flex items-center rounded border border-zinc-600 bg-zinc-800/60 px-2.5 py-0.5 text-[11px] font-extrabold text-zinc-300 uppercase">
-                            Empate
+                            {t('profile.resultDraw')}
                           </span>
                         )}
                       </td>
@@ -645,7 +640,7 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
             className="flex min-h-[52px] w-full items-center justify-center gap-2.5 rounded-xl bg-red-600 px-6 py-3.5 text-sm font-extrabold tracking-wide text-white uppercase shadow-lg transition-colors hover:bg-red-700 active:bg-red-800"
           >
             <LogOut className="h-5 w-5 shrink-0" />
-            <span>SAIR DA CONTA</span>
+            <span>{t('profile.logoutBtn')}</span>
           </button>
         </div>
       )}

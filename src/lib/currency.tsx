@@ -9,9 +9,11 @@ import {
   getCurrencyLabel,
   getCurrencySymbol,
 } from './format';
+import { supabase } from './supabase';
 import type { CurrencyCode, User } from '../types';
 
 const CURRENCY_STORAGE_KEY = 'reis_da_dama_currency';
+const COUNTRY_STORAGE_KEY = 'reis_da_dama_country';
 
 function isValidCurrency(v: string | null | undefined): v is CurrencyCode {
   return v === 'BRL' || v === 'USD' || v === 'EUR' || v === 'GBP';
@@ -28,10 +30,24 @@ function getSavedCurrency(): CurrencyCode | null {
   return null;
 }
 
-function saveCurrencyPreference(currency: CurrencyCode): void {
+function getSavedCountry(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const saved = window.localStorage.getItem(COUNTRY_STORAGE_KEY);
+    if (saved && saved.trim().length >= 2) return saved.trim().toUpperCase();
+  } catch {
+    // ignore storage restriction
+  }
+  return null;
+}
+
+function saveCurrencyPreference(currency: CurrencyCode, countryCode?: string): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(CURRENCY_STORAGE_KEY, currency);
+    if (countryCode) {
+      window.localStorage.setItem(COUNTRY_STORAGE_KEY, countryCode.toUpperCase());
+    }
   } catch {
     // ignore storage restriction
   }
@@ -51,6 +67,7 @@ interface CurrencyContextValue {
   toBrlCents: (displayCents: number) => number;
   syncFromUser: (user: User | null) => void;
   setCurrencyPreference: (nextCurrency: CurrencyCode) => void;
+  setLocaleCurrency: (nextCountryCode: string, nextCurrency: CurrencyCode) => void;
   setRegionPreference: (countryCode: 'BR' | 'INTL', token?: string | null) => Promise<User | null>;
 }
 
@@ -91,15 +108,19 @@ function detectBrowserHints(): { tz: string; lang: string; isBrGuess: boolean } 
 
 export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const initialSaved = useMemo(() => getSavedCurrency(), []);
+  const initialSavedCountry = useMemo(() => getSavedCountry(), []);
   const initialHints = useMemo(() => detectBrowserHints(), []);
   const [countryCode, setCountryCode] = useState<string>(
-    initialSaved ? (initialSaved === 'BRL' ? 'BR' : 'INTL') : initialHints.isBrGuess ? 'BR' : 'INTL',
+    initialSavedCountry ??
+      (initialSaved ? (initialSaved === 'BRL' ? 'BR' : 'US') : initialHints.isBrGuess ? 'BR' : 'US'),
   );
   const [currency, setCurrency] = useState<CurrencyCode>(
     initialSaved ?? (initialHints.isBrGuess ? 'BRL' : 'USD'),
   );
   const [exchangeRate, setExchangeRate] = useState<number>(DEFAULT_BRL_PER_USD);
-  const [manualOverride, setManualOverride] = useState<boolean>(() => Boolean(initialSaved));
+  const [manualOverride, setManualOverride] = useState<boolean>(() =>
+    Boolean(initialSaved || initialSavedCountry),
+  );
 
   useEffect(() => {
     let active = true;
@@ -108,6 +129,7 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (tz) qs.set('tz', tz);
     if (lang) qs.set('lang', lang);
 
+    // 1. Fetch server region + FX rate
     fetch(`/api/region?${qs.toString()}`)
       .then((res) => (res.ok ? res.json() : null))
       .then(
@@ -119,7 +141,7 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           } | null,
         ) => {
           if (!active || !data) return;
-          if (typeof data.exchangeRateBrlPerUsd === 'number' && data.exchangeRateBrlPerUsd > 0) {
+          if (typeof data.exchangeRateBrlPerUsd === 'number' && data.exchangeRateBrlPerUsd >= 1 && data.exchangeRateBrlPerUsd <= 50) {
             setExchangeRate(data.exchangeRateBrlPerUsd);
           }
           if (!manualOverride && !getSavedCurrency()) {
@@ -134,23 +156,74 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         // Keep detected browser guess and fallback rate
       });
 
+    // 2. Also read configurable base FX rate directly from Supabase `platform_settings` (id = 1)
+    const loadPlatformFx = async () => {
+      try {
+        const { data } = await supabase
+          .from('platform_settings')
+          .select('*')
+          .eq('id', 1)
+          .maybeSingle();
+        if (!active || !data) return;
+        const rawRate = Number((data as Record<string, unknown>).usd_to_brl_rate);
+        if (Number.isFinite(rawRate) && rawRate >= 1 && rawRate <= 50) {
+          setExchangeRate(Math.round(rawRate * 10000) / 10000);
+        }
+      } catch {
+        // ignore if table/column not migrated yet
+      }
+    };
+    void loadPlatformFx();
+
+    const channel = supabase
+      .channel('platform-settings-fx-live')
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'platform_settings' },
+        (payload) => {
+          if (!active) return;
+          const rawRate = Number((payload.new as Record<string, unknown>)?.usd_to_brl_rate);
+          if (Number.isFinite(rawRate) && rawRate >= 1 && rawRate <= 50) {
+            setExchangeRate(Math.round(rawRate * 10000) / 10000);
+          }
+        },
+      )
+      .subscribe();
+
     return () => {
       active = false;
+      void supabase.removeChannel(channel);
     };
   }, [manualOverride]);
 
   const syncFromUser = useCallback((user: User | null) => {
     if (!user) return;
     if (getSavedCurrency()) return;
-    setCountryCode(user.countryCode || (user.currency === 'BRL' ? 'BR' : 'INTL'));
-    setCurrency(isValidCurrency(user.currency) ? user.currency : 'BRL');
+    const nextCountry = user.countryCode || (user.currency === 'BRL' ? 'BR' : 'US');
+    const nextCurrency: CurrencyCode = isValidCurrency(user.currency)
+      ? user.currency
+      : nextCountry === 'BR'
+        ? 'BRL'
+        : 'USD';
+    setCountryCode(nextCountry);
+    setCurrency(nextCurrency);
+    saveCurrencyPreference(nextCurrency, nextCountry);
   }, []);
 
   const setCurrencyPreference = useCallback((nextCurrency: CurrencyCode) => {
     setManualOverride(true);
     setCurrency(nextCurrency);
-    setCountryCode(nextCurrency === 'BRL' ? 'BR' : 'INTL');
-    saveCurrencyPreference(nextCurrency);
+    const nextCountry = nextCurrency === 'BRL' ? 'BR' : countryCode === 'BR' ? 'US' : countryCode;
+    setCountryCode(nextCountry);
+    saveCurrencyPreference(nextCurrency, nextCountry);
+  }, [countryCode]);
+
+  const setLocaleCurrency = useCallback((nextCountryCode: string, nextCurrency: CurrencyCode) => {
+    const normalizedCountry = nextCountryCode.trim().toUpperCase() || (nextCurrency === 'BRL' ? 'BR' : 'US');
+    setManualOverride(true);
+    setCountryCode(normalizedCountry);
+    setCurrency(nextCurrency);
+    saveCurrencyPreference(nextCurrency, normalizedCountry);
   }, []);
 
   const setRegionPreference = useCallback(
@@ -159,7 +232,7 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setManualOverride(true);
       setCountryCode(targetCountry);
       setCurrency(nextCurrency);
-      saveCurrencyPreference(nextCurrency);
+      saveCurrencyPreference(nextCurrency, targetCountry);
       return null;
     },
     [],
@@ -184,9 +257,18 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         isBrazil ? displayCents : currencyCentsToBrlCents(displayCents, currency, exchangeRate),
       syncFromUser,
       setCurrencyPreference,
+      setLocaleCurrency,
       setRegionPreference,
     };
-  }, [countryCode, currency, exchangeRate, syncFromUser, setCurrencyPreference, setRegionPreference]);
+  }, [
+    countryCode,
+    currency,
+    exchangeRate,
+    syncFromUser,
+    setCurrencyPreference,
+    setLocaleCurrency,
+    setRegionPreference,
+  ]);
 
   return <CurrencyContext.Provider value={value}>{children}</CurrencyContext.Provider>;
 };

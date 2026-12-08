@@ -2339,6 +2339,8 @@ export async function fetchSupabaseAdminSaques(): Promise<{
 
 export async function insertSupabaseAdminSaque(input: {
   amountCents: number;
+  currency?: 'BRL' | 'USD' | 'EUR' | 'GBP';
+  requestedAmountCents?: number;
   destino: string;
   status?: 'pendente' | 'pago';
   pixKey?: string;
@@ -2351,6 +2353,20 @@ export async function insertSupabaseAdminSaque(input: {
 }): Promise<{ ok: boolean; item?: SupabaseAdminSaqueRow; error?: string }> {
   const client = getSupabaseServerClient();
   if (!client) return { ok: false, error: 'SUPABASE_SERVICE_ROLE_KEY não configurada.' };
+
+  const normalizedCurrency = (input.currency || 'BRL').toUpperCase();
+  const requestedAmount =
+    typeof input.requestedAmountCents === 'number' && Number.isFinite(input.requestedAmountCents)
+      ? Number((input.requestedAmountCents / 100).toFixed(2))
+      : undefined;
+
+  if (input.isPlayerWithdrawal && normalizedCurrency === 'USD') {
+    const usdAmount = requestedAmount ?? 0;
+    if (usdAmount < 10) {
+      return { ok: false, error: 'O valor mínimo para saque em Dólar é de US$ 10,00.' };
+    }
+  }
+
   const valor = Number((input.amountCents / 100).toFixed(2));
   const status = input.status || 'pendente';
 
@@ -2362,6 +2378,10 @@ export async function insertSupabaseAdminSaque(input: {
 
   const extendedPayload: Record<string, unknown> = {
     ...basePayload,
+    ...(input.currency ? { currency: normalizedCurrency } : {}),
+    ...(typeof requestedAmount === 'number' && requestedAmount > 0
+      ? { valor_solicitado: requestedAmount }
+      : {}),
     ...(input.pixKey ? { chave_pix: input.pixKey } : {}),
     ...(input.pixKeyType ? { tipo_chave: input.pixKeyType } : {}),
     ...(input.pixHolderName ? { titular: input.pixHolderName } : {}),
@@ -3752,6 +3772,7 @@ export async function fetchSupabaseAdminEarnings(limit = 200): Promise<{
 export interface SupabasePlatformSettingsRecord {
   id: number;
   admin_fee_percentage: number;
+  usd_to_brl_rate?: number;
   updated_at?: string | null;
 }
 
@@ -3775,6 +3796,47 @@ export interface SupabaseAdminLedgerRecord {
   created_at: string;
 }
 
+function parseOptionalFxRate(raw: unknown): number | undefined {
+  const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').replace(',', '.'));
+  if (Number.isFinite(n) && n >= 1 && n <= 50) {
+    return Math.round(n * 10000) / 10000;
+  }
+  return undefined;
+}
+
+export async function fetchSupabasePlatformFxAndFeeSettings(): Promise<{
+  ok: boolean;
+  configured: boolean;
+  adminFeePercentage: number;
+  usdToBrlRate?: number;
+}> {
+  const client = getSupabaseServerClient();
+  if (!client) {
+    return { ok: false, configured: false, adminFeePercentage: 10 };
+  }
+  try {
+    const { data, error } = await client
+      .from('platform_settings')
+      .select('*')
+      .eq('id', 1)
+      .maybeSingle();
+
+    if (error || !data) {
+      return { ok: false, configured: true, adminFeePercentage: 10 };
+    }
+    const row = data as Record<string, unknown>;
+    const rawPct = Number(row.admin_fee_percentage);
+    const adminFeePercentage =
+      Number.isFinite(rawPct) && rawPct >= 0 && rawPct <= 100
+        ? Math.round(rawPct * 100) / 100
+        : 10;
+    const usdToBrlRate = parseOptionalFxRate(row.usd_to_brl_rate);
+    return { ok: true, configured: true, adminFeePercentage, usdToBrlRate };
+  } catch {
+    return { ok: false, configured: true, adminFeePercentage: 10 };
+  }
+}
+
 export async function fetchSupabasePlatformProfitsBundle(limit = 50): Promise<{
   ok: boolean;
   configured: boolean;
@@ -3786,6 +3848,7 @@ export async function fetchSupabasePlatformProfitsBundle(limit = 50): Promise<{
   const defaultSettings: SupabasePlatformSettingsRecord = {
     id: 1,
     admin_fee_percentage: 10,
+    usd_to_brl_rate: 5.5,
     updated_at: null,
   };
   const client = getSupabaseServerClient();
@@ -3814,11 +3877,7 @@ export async function fetchSupabasePlatformProfitsBundle(limit = 50): Promise<{
 
   try {
     const [settingsRes, summaryRes, ledgerRes] = await Promise.all([
-      client
-        .from('platform_settings')
-        .select('id, admin_fee_percentage, updated_at')
-        .eq('id', 1)
-        .maybeSingle(),
+      client.from('platform_settings').select('*').eq('id', 1).maybeSingle(),
       client.from('admin_profit_summary').select('*'),
       client
         .from('admin_ledger')
@@ -3839,6 +3898,7 @@ export async function fetchSupabasePlatformProfitsBundle(limit = 50): Promise<{
       settings = {
         id: Number.isFinite(Number(row.id)) ? Number(row.id) : 1,
         admin_fee_percentage: toPct(row.admin_fee_percentage, 10),
+        usd_to_brl_rate: parseOptionalFxRate(row.usd_to_brl_rate) ?? 5.5,
         updated_at: typeof row.updated_at === 'string' ? row.updated_at : null,
       };
     }
@@ -3912,7 +3972,10 @@ export async function fetchSupabasePlatformProfitsBundle(limit = 50): Promise<{
   }
 }
 
-export async function updateSupabasePlatformFeePercentage(percentage: number): Promise<{
+export async function updateSupabasePlatformFeePercentage(
+  percentage: number,
+  usdToBrlRate?: number,
+): Promise<{
   ok: boolean;
   configured: boolean;
   settings?: SupabasePlatformSettingsRecord;
@@ -3926,6 +3989,15 @@ export async function updateSupabasePlatformFeePercentage(percentage: number): P
     };
   }
   const safePct = Math.round(percentage * 100) / 100;
+  const safeRate = parseOptionalFxRate(usdToBrlRate);
+  if (usdToBrlRate !== undefined && safeRate === undefined) {
+    return {
+      ok: false,
+      configured: true,
+      error: 'A cotação base (1 US$ em R$) deve estar entre 1,00 e 50,00.',
+    };
+  }
+
   const client = getSupabaseServerClient();
   if (!client) {
     return {
@@ -3935,13 +4007,30 @@ export async function updateSupabasePlatformFeePercentage(percentage: number): P
     };
   }
 
+  const patchFull: Record<string, unknown> = { admin_fee_percentage: safePct };
+  if (safeRate !== undefined) {
+    patchFull.usd_to_brl_rate = safeRate;
+  }
+
   try {
-    const { data, error } = await client
+    let { data, error } = await client
       .from('platform_settings')
-      .update({ admin_fee_percentage: safePct })
+      .update(patchFull)
       .eq('id', 1)
-      .select('id, admin_fee_percentage')
+      .select('*')
       .maybeSingle();
+
+    // Graceful fallback if `usd_to_brl_rate` column has not been migrated yet
+    if (error && safeRate !== undefined && /usd_to_brl_rate|column/i.test(error.message || '')) {
+      const retry = await client
+        .from('platform_settings')
+        .update({ admin_fee_percentage: safePct })
+        .eq('id', 1)
+        .select('*')
+        .maybeSingle();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       return {
@@ -3959,31 +4048,47 @@ export async function updateSupabasePlatformFeePercentage(percentage: number): P
         settings: {
           id: Number(row.id) || 1,
           admin_fee_percentage: safePct,
+          usd_to_brl_rate: parseOptionalFxRate(row.usd_to_brl_rate) ?? safeRate ?? 5.5,
+          updated_at: typeof row.updated_at === 'string' ? row.updated_at : new Date().toISOString(),
         },
       };
     }
 
-    const { data: upserted, error: upsertError } = await client
+    let upsertRes = await client
       .from('platform_settings')
-      .upsert({ id: 1, admin_fee_percentage: safePct }, { onConflict: 'id' })
-      .select('id, admin_fee_percentage')
+      .upsert({ id: 1, ...patchFull }, { onConflict: 'id' })
+      .select('*')
       .single();
 
-    if (upsertError) {
+    if (
+      upsertRes.error &&
+      safeRate !== undefined &&
+      /usd_to_brl_rate|column/i.test(upsertRes.error.message || '')
+    ) {
+      upsertRes = await client
+        .from('platform_settings')
+        .upsert({ id: 1, admin_fee_percentage: safePct }, { onConflict: 'id' })
+        .select('*')
+        .single();
+    }
+
+    if (upsertRes.error) {
       return {
         ok: false,
         configured: true,
-        error: upsertError.message || 'Erro ao salvar platform_settings.',
+        error: upsertRes.error.message || 'Erro ao salvar platform_settings.',
       };
     }
 
-    const row = upserted as Record<string, unknown>;
+    const row = upsertRes.data as Record<string, unknown>;
     return {
       ok: true,
       configured: true,
       settings: {
         id: Number(row.id) || 1,
         admin_fee_percentage: safePct,
+        usd_to_brl_rate: parseOptionalFxRate(row.usd_to_brl_rate) ?? safeRate ?? 5.5,
+        updated_at: typeof row.updated_at === 'string' ? row.updated_at : new Date().toISOString(),
       },
     };
   } catch (err) {
@@ -3994,6 +4099,64 @@ export async function updateSupabasePlatformFeePercentage(percentage: number): P
     };
   }
 }
+
+export async function recordSupabaseAdminLedgerEntry(params: {
+  gameSlug: string;
+  roomId?: string | null;
+  currency?: 'BRL' | 'USD';
+  totalPot: number;
+  feePercentageApplied: number;
+  adminProfit: number;
+  winnerPayout: number;
+}): Promise<{ ok: boolean }> {
+  const client = getSupabaseServerClient();
+  if (!client) return { ok: false };
+
+  const cleanSlug =
+    String(params.gameSlug || 'geral')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '_')
+      .slice(0, 64) || 'geral';
+  const currency: 'BRL' | 'USD' = params.currency === 'USD' ? 'USD' : 'BRL';
+  const round2 = (v: number) => (Number.isFinite(v) && v >= 0 ? Math.round(v * 100) / 100 : 0);
+  const totalPot = round2(params.totalPot);
+  const adminProfit = round2(params.adminProfit);
+  const winnerPayout = round2(params.winnerPayout);
+  const feePct =
+    Number.isFinite(params.feePercentageApplied) &&
+    params.feePercentageApplied >= 0 &&
+    params.feePercentageApplied <= 100
+      ? Math.round(params.feePercentageApplied * 100) / 100
+      : 10;
+
+  if (totalPot <= 0) return { ok: false };
+
+  try {
+    await client.from('admin_ledger').insert({
+      game_slug: cleanSlug,
+      currency,
+      total_pot: totalPot,
+      fee_percentage_applied: feePct,
+      admin_profit: adminProfit,
+      winner_payout: winnerPayout,
+    });
+
+    if (params.roomId && adminProfit > 0) {
+      await client.from('admin_earnings').insert({
+        room_id: String(params.roomId).slice(0, 128),
+        total_pot: totalPot,
+        house_fee_amount: adminProfit,
+        winner_payout: winnerPayout,
+        currency,
+      });
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
 
 
 

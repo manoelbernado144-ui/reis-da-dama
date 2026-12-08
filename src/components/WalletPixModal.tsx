@@ -16,7 +16,7 @@ import { playPaymentApprovedSound } from '../lib/audio';
 import { useCurrency } from '../lib/currency';
 import { creditPixInFirestoreOnce } from '../lib/firebase';
 import { formatNativeCurrency, parseMoneyInputToCents } from '../lib/format';
-import { useI18n } from '../lib/i18n';
+import { getDateLocaleForLang, useI18n } from '../lib/i18n';
 import { supabase, useSupabaseClient } from '../lib/supabase';
 import type { CurrencyCode, PaymentMethod, User, WalletTransaction } from '../types';
 import { WHATSAPP_SUPPORT_URL, WhatsAppIcon } from './WhatsAppSupport';
@@ -68,7 +68,7 @@ interface WalletPixModalProps {
   onPixCredited?: (message: string, updatedUser: User) => void;
 }
 
-const PIX_QUICK_DEPOSITS_CENTS = [200, 500, 1000, 2500, 5000, 10000];
+const PIX_QUICK_DEPOSITS_CENTS = [200, 1000, 2500, 5000, 10000];
 const PAYPAL_QUICK_DEPOSITS_CENTS = [200, 500, 1000, 2500, 5000];
 const PIX_MIN_CENTS = 200; // R$ 2,00
 const PIX_MAX_CENTS = 500_000; // R$ 5.000,00
@@ -93,54 +93,58 @@ function formatQuickDepositButtonLabel(cents: number, method: PaymentMethod): st
 
 function statusLabel(
   status: WalletTransaction['status'],
+  t: (key: string, vars?: Record<string, string | number>) => string,
 ): { text: string; color: string; badgeCls: string } {
   switch (status) {
     case 'paid':
     case 'approved':
     case 'auto_approved':
       return {
-        text: 'APROVADO/PAGO',
+        text: t('wallet.statusApproved'),
         color: 'text-emerald-400',
         badgeCls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400',
       };
     case 'completed':
       return {
-        text: 'CONCLUÍDO',
+        text: t('wallet.statusCompleted'),
         color: 'text-emerald-400',
         badgeCls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400',
       };
     case 'rejected':
       return {
-        text: 'REPROVADO',
+        text: t('wallet.statusRejected'),
         color: 'text-red-400',
         badgeCls: 'border-red-500/40 bg-red-500/15 text-red-400',
       };
     default:
       return {
-        text: 'PENDENTE',
+        text: t('wallet.statusPending'),
         color: 'text-[#FACC15]',
         badgeCls: 'border-[#FACC15]/40 bg-[#FACC15]/15 text-[#FACC15]',
       };
   }
 }
 
-function typeLabel(tx: WalletTransaction): string {
+function typeLabel(
+  tx: WalletTransaction,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string {
   const methodSuffix = tx.paymentMethod === 'paypal' ? ' PayPal' : tx.paymentMethod === 'pix' ? ' Pix' : '';
   switch (tx.type) {
     case 'deposit':
-      return `Recarga${methodSuffix || ' Pix'}`;
+      return `${t('wallet.typeDeposit')}${methodSuffix || ' Pix'}`;
     case 'withdraw':
-      return `Saque${methodSuffix || ' Pix'}`;
+      return `${t('wallet.typeWithdraw')}${methodSuffix || ' Pix'}`;
     case 'bet':
-      return 'Aposta';
+      return t('wallet.typeBet');
     case 'bet_win':
-      return 'Prêmio Aposta';
+      return t('wallet.typePrize');
     case 'bet_refund':
-      return 'Estorno Aposta';
+      return t('wallet.typeRefund');
     case 'admin_adjust':
-      return 'Ajuste';
+      return 'Admin';
     case 'referral_bonus':
-      return 'Bônus de Convite';
+      return 'Bonus';
   }
 }
 
@@ -169,12 +173,13 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
     formatMoney,
     formatNative,
   } = useCurrency();
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
+  const dateLocale = getDateLocaleForLang(lang);
   const sbClient = useSupabaseClient();
 
   const withdrawMinCents = useMemo(
-    () => (isBrazil ? 1000 : Math.ceil(1000 / currencyRate)),
-    [isBrazil, currencyRate],
+    () => (currency === 'USD' ? 1000 : isBrazil ? 1000 : Math.ceil(1000 / currencyRate)),
+    [currency, isBrazil, currencyRate],
   );
   const withdrawMaxCents = useMemo(
     () => (isBrazil ? 500_000 : Math.floor(500_000 / currencyRate)),
@@ -201,6 +206,12 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
 
   const [withdrawMethod, setWithdrawMethod] = useState<PaymentMethod>(isBrazil ? 'pix' : 'paypal');
   const [withdrawInput, setWithdrawInput] = useState(isBrazil ? '10,00' : '10.00');
+  const parsedWithdrawCents = parseMoneyInputToCents(withdrawInput);
+  const isWithdrawBelowMin =
+    withdrawInput.trim().length > 0 && parsedWithdrawCents < withdrawMinCents;
+  const isWithdrawAboveMax = parsedWithdrawCents > withdrawMaxCents;
+  const isWithdrawAmountInvalid =
+    withdrawInput.trim().length === 0 || isWithdrawBelowMin || isWithdrawAboveMax;
   const [pixKeyType, setPixKeyType] = useState<string>('CPF');
   const [pixKey, setPixKey] = useState('');
   const [pixHolderName, setPixHolderName] = useState('');
@@ -1023,10 +1034,12 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
       return;
     }
     const amountCents = parseMoneyInputToCents(withdrawInput);
-    if (amountCents < withdrawMinCents || amountCents > withdrawMaxCents) {
-      setError(
-        `O saque deve ser entre ${formatNative(withdrawMinCents)} e ${formatNative(withdrawMaxCents)}.`,
-      );
+    if (amountCents < withdrawMinCents) {
+      setError(t('wallet.withdrawMinError', { min: formatNative(withdrawMinCents) }));
+      return;
+    }
+    if (amountCents > withdrawMaxCents) {
+      setError(t('wallet.withdrawMaxError', { max: formatNative(withdrawMaxCents) }));
       return;
     }
     if (withdrawMethod === 'pix') {
@@ -1150,14 +1163,14 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
               {t('wallet.title', { currency: currencyLabel })}
             </h2>
             <p className="mt-1 text-[11px] leading-snug break-words text-zinc-400 sm:text-xs">
-              Pix em Real (Mín. R$ 2,00) · PayPal em Dólar (Mín. US$ 2.00) ·{' '}
-              {t('wallet.tabWithdraw')} ({formatNative(withdrawMinCents)} - {formatNative(withdrawMaxCents)})
+              Pix (R$ 2,00+) · PayPal (US$ 2.00+) · {t('wallet.tabWithdraw')} (
+              {formatNative(withdrawMinCents)} - {formatNative(withdrawMaxCents)})
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Fechar carteira"
+            aria-label={t('settings.close')}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-white sm:h-10 sm:w-10"
           >
             <X className="h-5 w-5" />
@@ -1172,7 +1185,7 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
             </div>
             <div className="min-w-0">
               <div className="text-[10px] font-bold tracking-wider break-words text-[#FACC15] uppercase sm:text-[11px]">
-                SALDO
+                {t('wallet.balanceShort')}
               </div>
               <div className="font-mono-num text-xl font-extrabold break-words text-white sm:text-2xl">
                 {user ? formatMoney(Math.max(0, user.balanceCents || 0)) : formatNative(0)}
@@ -1193,7 +1206,7 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
                 className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#FACC15] px-4 py-2 text-xs font-extrabold text-black uppercase transition-colors hover:bg-[#EAB308] sm:w-auto"
               >
                 <ArrowUpCircle className="h-4 w-4 shrink-0" />
-                <span>Sacar</span>
+                <span>{t('wallet.tabWithdraw')}</span>
               </button>
             )}
 
@@ -1329,7 +1342,9 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
 
               <div>
                 <div className="text-xs font-semibold text-zinc-300">
-                  {t('wallet.quickValues')} ({depositMethod === 'paypal' ? 'Dólar · US$' : 'Real · R$'})
+                  {depositMethod === 'paypal'
+                    ? t('wallet.quickValuesUsd')
+                    : t('wallet.quickValuesBrl')}
                 </div>
                 <div className="mt-2 flex flex-wrap gap-2">
                   {quickDeposits.map((cents) => {
@@ -1359,9 +1374,10 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-zinc-300" htmlFor="deposit-amount">
-                  {depositMethod === 'paypal'
-                    ? `Valor em Dólar (US$) · Mín. US$ 2.00 · Máx. ${formatDepositMethodAmount(depositMaxCents, 'paypal')}`
-                    : `Valor em Real (R$) · Mín. R$ 2,00 · Máx. ${formatDepositMethodAmount(depositMaxCents, 'pix')}`}
+                  {t('wallet.depositLabel', {
+                    min: formatDepositMethodAmount(depositMinCents, depositMethod),
+                    max: formatDepositMethodAmount(depositMaxCents, depositMethod),
+                  })}
                 </label>
                 <div className="relative mt-1.5">
                   <span className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-sm font-bold text-[#FACC15]">
@@ -1389,9 +1405,9 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
                 </div>
                 {isDepositBelowMin && (
                   <p className="mt-1.5 text-[11px] font-medium text-red-400">
-                    {depositMethod === 'paypal'
-                      ? 'Valor mínimo para depósito via PayPal é US$ 2.00.'
-                      : 'Valor mínimo para depósito via Pix é R$ 2,00.'}
+                    {t('wallet.depositMinError', {
+                      min: formatDepositMethodAmount(depositMinCents, depositMethod),
+                    })}
                   </p>
                 )}
               </div>
@@ -1554,7 +1570,7 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
             </div>
 
             <div className="rounded-lg border border-[#FACC15]/35 bg-[#FACC15]/10 px-3.5 py-2.5 text-xs break-words text-zinc-200">
-              SALDO disponível para saque:{' '}
+              {t('wallet.availableBalance')}:{' '}
               <span className="font-mono-num font-extrabold text-[#FACC15]">
                 {user ? formatMoney(Math.max(0, user.balanceCents || 0)) : formatNative(0)}
               </span>
@@ -1562,7 +1578,10 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-zinc-300" htmlFor="withdraw-amount">
-                Valor do Saque (Mín. {formatNative(withdrawMinCents)} · Máx. {formatNative(withdrawMaxCents)})
+                {t('wallet.withdrawAmountLabel', {
+                  min: formatNative(withdrawMinCents),
+                  max: formatNative(withdrawMaxCents),
+                })}
               </label>
               <div className="relative mt-1.5">
                 <span className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-sm font-bold text-[#FACC15]">
@@ -1573,11 +1592,28 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
                   type="text"
                   inputMode="decimal"
                   value={withdrawInput}
-                  onChange={(e) => setWithdrawInput(e.target.value)}
+                  onChange={(e) => {
+                    setWithdrawInput(e.target.value);
+                    setError(null);
+                  }}
                   placeholder={isBrazil ? '10,00' : '10.00'}
-                  className="font-mono-num w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2.5 pr-4 pl-12 text-base font-bold text-white focus:border-[#FACC15] focus:outline-none"
+                  className={`font-mono-num w-full rounded-lg border bg-zinc-950 py-2.5 pr-4 pl-12 text-base font-bold text-white focus:outline-none ${
+                    isWithdrawBelowMin || isWithdrawAboveMax
+                      ? 'border-red-500/80 focus:border-red-400'
+                      : 'border-zinc-800 focus:border-[#FACC15]'
+                  }`}
                 />
               </div>
+              {isWithdrawBelowMin && (
+                <p className="mt-1.5 text-xs font-semibold text-red-400" role="alert">
+                  {t('wallet.withdrawMinError', { min: formatNative(withdrawMinCents) })}
+                </p>
+              )}
+              {isWithdrawAboveMax && (
+                <p className="mt-1.5 text-xs font-semibold text-red-400" role="alert">
+                  {t('wallet.withdrawMaxError', { max: formatNative(withdrawMaxCents) })}
+                </p>
+              )}
             </div>
 
             {withdrawMethod === 'pix' ? (
@@ -1682,16 +1718,19 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
 
             <button
               type="submit"
-              disabled={loading || hasActiveMatch || Boolean(user?.ban?.active)}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#FACC15] px-4 py-2.5 text-sm font-bold text-black hover:bg-[#EAB308] disabled:opacity-50"
+              disabled={
+                loading ||
+                hasActiveMatch ||
+                Boolean(user?.ban?.active) ||
+                isWithdrawAmountInvalid
+              }
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#FACC15] px-4 py-2.5 text-sm font-bold text-black hover:bg-[#EAB308] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ArrowUpCircle className="h-4 w-4" />
               <span>
                 {loading
-                  ? 'Enviando solicitação...'
-                  : withdrawMethod === 'pix'
-                    ? 'Solicitar Saque via Pix'
-                    : 'Solicitar Saque via PayPal'}
+                  ? t('wallet.withdrawSubmitting')
+                  : `${t('wallet.withdrawSubmitBtn')} (${withdrawMethod === 'pix' ? 'Pix' : 'PayPal'})`}
               </span>
             </button>
           </form>
@@ -1703,10 +1742,10 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
             <div className="flex flex-wrap gap-1.5">
               {(
                 [
-                  ['all', 'Tudo'],
-                  ['deposit', 'Recargas'],
-                  ['bet', 'Apostas'],
-                  ['withdraw', 'Saques'],
+                  ['all', t('wallet.historyFilterAll')],
+                  ['deposit', t('wallet.historyFilterDeposits')],
+                  ['bet', t('wallet.historyFilterBets')],
+                  ['withdraw', t('wallet.historyFilterWithdraws')],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -1726,25 +1765,25 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
 
             {filteredTx.length === 0 ? (
               <div className="mt-4 rounded-lg border border-zinc-800 bg-zinc-950 p-6 text-center text-xs text-zinc-400">
-                Nenhuma movimentação encontrada para este filtro.
+                {t('wallet.historyEmpty')}
               </div>
             ) : (
               <div className="mt-3 divide-y divide-zinc-800/80 rounded-lg border border-zinc-800 bg-zinc-950">
-                {filteredTx.map((t) => {
-                  const st = statusLabel(t.status);
-                  const isNegative = t.type === 'withdraw' || t.type === 'bet';
+                {filteredTx.map((tx) => {
+                  const st = statusLabel(tx.status, t);
+                  const isNegative = tx.type === 'withdraw' || tx.type === 'bet';
                   const amountFormatted =
-                    t.displayCurrency === currency && t.displayAmountCents
-                      ? formatNative(t.displayAmountCents)
-                      : formatMoney(t.amountCents);
+                    tx.displayCurrency === currency && tx.displayAmountCents
+                      ? formatNative(tx.displayAmountCents)
+                      : formatMoney(tx.amountCents);
                   return (
                     <div
-                      key={t.id}
+                      key={tx.id}
                       className="flex min-w-0 flex-wrap items-start justify-between gap-2 px-3 py-3 text-xs sm:flex-nowrap sm:items-center sm:gap-3 sm:px-4"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5 font-semibold text-white">
-                          <span className="break-words">{typeLabel(t)}</span>
+                          <span className="break-words">{typeLabel(tx, t)}</span>
                           <span
                             className={`rounded border px-1.5 py-0.5 text-[10px] font-extrabold tracking-wide whitespace-nowrap uppercase ${st.badgeCls}`}
                           >
@@ -1752,13 +1791,13 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
                           </span>
                         </div>
                         <div className="mt-1 text-[11px] leading-snug break-words text-zinc-400 [overflow-wrap:anywhere]">
-                          {t.type === 'withdraw' && t.pixKey
-                            ? `${t.pixHolderName ? `Titular: ${t.pixHolderName} · ` : ''}Chave Pix: ${t.pixKey}`
-                            : t.description}
+                          {tx.type === 'withdraw' && tx.pixKey
+                            ? `${tx.pixHolderName ? `${tx.pixHolderName} · ` : ''}Pix: ${tx.pixKey}`
+                            : tx.description}
                         </div>
-                        {t.type === 'withdraw' && t.status === 'rejected' && (
+                        {tx.type === 'withdraw' && tx.status === 'rejected' && (
                           <div className="mt-0.5 text-[11px] font-medium break-words text-emerald-400">
-                            Valor devolvido automaticamente ao seu saldo
+                            {t('wallet.typeRefund')}
                           </div>
                         )}
                       </div>
@@ -1771,7 +1810,7 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
                           {isNegative ? '-' : '+'} {amountFormatted}
                         </div>
                         <div className="font-mono-num text-[10px] whitespace-nowrap text-zinc-500">
-                          {new Date(t.createdAt).toLocaleString('pt-BR', {
+                          {new Date(tx.createdAt).toLocaleString(dateLocale, {
                             dateStyle: 'short',
                             timeStyle: 'short',
                           })}

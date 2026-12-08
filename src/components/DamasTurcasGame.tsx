@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
+import { useI18n } from '../lib/i18n';
 import type { User } from '../types';
 import {
   type BoardPos,
@@ -86,19 +87,42 @@ export const DamasTurcasGame: React.FC<DamasTurcasGameProps> = ({
   onBalanceChanged,
   onRefreshUser,
 }) => {
-  const { exchangeRate, isBrazil } = useCurrency();
+  const { currency, exchangeRate, isBrazil } = useCurrency();
+  const { lang } = useI18n();
   const liveBrlPerUsd = sanitizeRateBrlPerUsd(exchangeRate);
 
-  const [locale, setLocale] = useState<TurkishLocale>(isBrazil ? 'pt' : 'en');
+  const mapGlobalLangToTurkishLocale = (code: string): TurkishLocale => {
+    if (code === 'pt') return 'pt';
+    if (code === 'es') return 'es';
+    if (code === 'tr') return 'tr';
+    return 'en';
+  };
+
+  const [locale, setLocale] = useState<TurkishLocale>(() =>
+    mapGlobalLangToTurkishLocale(lang || (isBrazil ? 'pt' : 'en')),
+  );
   const localeCfg = TURKISH_LOCALE_CONFIGS[locale];
   const copy = TURKISH_COPY[locale];
 
-  const [stakeCurrency, setStakeCurrency] = useState<TurkishCurrency>(localeCfg.currency);
-  const [stakeInput, setStakeInput] = useState<string>(
-    localeCfg.currency === 'BRL'
-      ? localeCfg.minStake.toFixed(2).replace('.', ',')
-      : localeCfg.minStake.toFixed(2),
+  const [stakeCurrency, setStakeCurrency] = useState<TurkishCurrency>(
+    currency === 'USD' ? 'USD' : 'BRL',
   );
+  const [stakeInput, setStakeInput] = useState<string>(() => {
+    const cur: TurkishCurrency = currency === 'USD' ? 'USD' : 'BRL';
+    const min = TURKISH_MIN_STAKE[cur];
+    return cur === 'BRL' ? min.toFixed(2).replace('.', ',') : min.toFixed(2);
+  });
+
+  useEffect(() => {
+    setLocale(mapGlobalLangToTurkishLocale(lang));
+  }, [lang]);
+
+  useEffect(() => {
+    const nextCur: TurkishCurrency = currency === 'USD' ? 'USD' : 'BRL';
+    setStakeCurrency(nextCur);
+    const min = TURKISH_MIN_STAKE[nextCur];
+    setStakeInput(nextCur === 'BRL' ? min.toFixed(2).replace('.', ',') : min.toFixed(2));
+  }, [currency]);
 
   // Simulated local wallet (BRL) used only when guest practices without an account
   const [simulatedBalanceBrl, setSimulatedBalanceBrl] = useState<number>(100.0);

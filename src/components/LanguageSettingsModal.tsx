@@ -2,6 +2,7 @@ import React from 'react';
 import { Check, Coins, Globe, Languages, X } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
 import { LANGUAGE_OPTIONS, useI18n } from '../lib/i18n';
+import { saveUserLocalePreferencesToSupabase } from '../lib/supabase';
 import type { CurrencyCode } from '../types';
 
 interface LanguageSettingsModalProps {
@@ -14,32 +15,11 @@ const CURRENCY_OPTIONS: Array<{
   code: CurrencyCode;
   symbol: string;
   label: string;
-  hint: string;
 }> = [
-  {
-    code: 'BRL',
-    symbol: 'R$',
-    label: 'Real Brasileiro (BRL)',
-    hint: 'Valores nativos em Reais (Pix & PayPal)',
-  },
-  {
-    code: 'USD',
-    symbol: 'US$',
-    label: 'US Dollar (USD)',
-    hint: 'Conversão visual automática (saldo Supabase preservado)',
-  },
-  {
-    code: 'EUR',
-    symbol: '€',
-    label: 'Euro (EUR)',
-    hint: 'Conversão automática em Euros (saldo Supabase preservado)',
-  },
-  {
-    code: 'GBP',
-    symbol: '£',
-    label: 'Libra Esterlina (GBP)',
-    hint: 'Conversão automática em Libras (saldo Supabase preservado)',
-  },
+  { code: 'BRL', symbol: 'R$', label: 'Brazilian Real (BRL)' },
+  { code: 'USD', symbol: 'US$', label: 'US Dollar (USD)' },
+  { code: 'EUR', symbol: '€', label: 'Euro (EUR)' },
+  { code: 'GBP', symbol: '£', label: 'British Pound (GBP)' },
 ];
 
 export const LanguageSettingsModal: React.FC<LanguageSettingsModalProps> = ({
@@ -47,8 +27,8 @@ export const LanguageSettingsModal: React.FC<LanguageSettingsModalProps> = ({
   token,
   onClose,
 }) => {
-  const { lang, setLanguage, autoTranslate, setAutoTranslate, t } = useI18n();
-  const { currency, exchangeRate, setCurrencyPreference } = useCurrency();
+  const { lang, countryCode, setLanguage, autoTranslate, setAutoTranslate, t } = useI18n();
+  const { currency, exchangeRate, setCurrencyPreference, setLocaleCurrency } = useCurrency();
 
   if (!open) return null;
 
@@ -57,7 +37,7 @@ export const LanguageSettingsModal: React.FC<LanguageSettingsModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
-      aria-label={`${t('settings.title')} & Moeda`}
+      aria-label={t('settings.title')}
     >
       <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#FACC15]/40 bg-[#0D0D0F] p-5 shadow-2xl sm:p-6">
         <div className="flex items-start justify-between gap-3 border-b border-zinc-800 pb-4">
@@ -67,11 +47,9 @@ export const LanguageSettingsModal: React.FC<LanguageSettingsModalProps> = ({
             </div>
             <div>
               <h2 className="font-display text-2xl font-extrabold tracking-wide text-white uppercase">
-                {t('settings.title')} &amp; Moeda
+                {t('settings.title')}
               </h2>
-              <p className="text-xs text-zinc-400">
-                Troque idioma ou moeda instantaneamente sem encerrar sua sessão nem alterar valores salvos no Supabase.
-              </p>
+              <p className="text-xs text-zinc-400">{t('settings.subtitle')}</p>
             </div>
           </div>
           <button
@@ -84,42 +62,41 @@ export const LanguageSettingsModal: React.FC<LanguageSettingsModalProps> = ({
           </button>
         </div>
 
-        {/* Display Currency Switcher (BRL / USD) */}
+        {/* Display Currency Switcher (BRL / USD / EUR / GBP) */}
         <div className="mt-4 rounded-xl border border-zinc-800 bg-zinc-950 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold text-white">
               <Coins className="h-4 w-4 text-[#FACC15]" />
-              <span>Moeda de Exibição</span>
+              <span>{t('settings.currencySection')}</span>
             </div>
             <span className="font-mono text-xs text-zinc-400 tabular-nums">
-              1 USD ≈ R$ {exchangeRate.toFixed(2).replace('.', ',')}
+              1 USD ≈ R$ {exchangeRate.toFixed(2)}
             </span>
           </div>
-          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <p className="mt-1 text-[11px] text-zinc-400">{t('settings.currencyHint')}</p>
+          <div className="mt-3 grid grid-cols-2 gap-2">
             {CURRENCY_OPTIONS.map((opt) => {
               const active = currency === opt.code;
               return (
                 <button
                   key={opt.code}
                   type="button"
-                  onClick={() => setCurrencyPreference(opt.code)}
-                  className={`flex min-h-[52px] items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                  onClick={() => {
+                    setCurrencyPreference(opt.code);
+                    void saveUserLocalePreferencesToSupabase({
+                      lang,
+                      countryCode,
+                      currency: opt.code,
+                    });
+                  }}
+                  className={`flex min-h-[46px] items-center justify-between rounded-xl border px-3.5 py-2 text-left transition-colors ${
                     active
                       ? 'border-[#FACC15] bg-[#FACC15] text-black'
                       : 'border-zinc-800 bg-[#0D0D0F] text-zinc-100 hover:border-[#FACC15]/50 hover:bg-zinc-900'
                   }`}
                 >
-                  <span className="min-w-0">
-                    <span className="block text-sm font-bold">
-                      {opt.symbol} · {opt.label}
-                    </span>
-                    <span
-                      className={`mt-0.5 block text-[11px] ${
-                        active ? 'text-black/75' : 'text-zinc-400'
-                      }`}
-                    >
-                      {opt.hint}
-                    </span>
+                  <span className="truncate text-xs font-bold sm:text-sm">
+                    {opt.symbol} · {opt.label}
                   </span>
                   {active && <Check className="ml-2 h-4 w-4 shrink-0" />}
                 </button>
@@ -152,7 +129,7 @@ export const LanguageSettingsModal: React.FC<LanguageSettingsModalProps> = ({
           </button>
         </div>
 
-        {/* All 16 Languages Grid */}
+        {/* All 16 Countries / Languages Grid */}
         <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
           {LANGUAGE_OPTIONS.map((opt) => {
             const active = lang === opt.code;
@@ -161,29 +138,37 @@ export const LanguageSettingsModal: React.FC<LanguageSettingsModalProps> = ({
                 key={opt.code}
                 type="button"
                 onClick={() => {
+                  setLocaleCurrency(opt.countryCode, opt.defaultCurrency);
                   void setLanguage(opt.code, token);
-                  const euroLangs = new Set(['es', 'fr', 'de', 'it', 'nl', 'pl']);
-                  const nextCur: CurrencyCode =
-                    opt.code === 'pt' ? 'BRL' : euroLangs.has(opt.code) ? 'EUR' : 'USD';
-                  setCurrencyPreference(nextCur);
                 }}
-                className={`flex min-h-[46px] items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                className={`flex min-h-[48px] items-center justify-between rounded-xl border px-3.5 py-2 text-left transition-colors ${
                   active
                     ? 'border-[#FACC15] bg-[#FACC15] text-black'
                     : 'border-zinc-800 bg-zinc-950 text-zinc-100 hover:border-[#FACC15]/50 hover:bg-zinc-900'
                 }`}
               >
-                <span className="flex items-center gap-2.5">
+                <span className="flex min-w-0 items-center gap-2.5">
                   <span className="text-lg leading-none">{opt.flag}</span>
-                  <span className="text-sm font-bold">{opt.label}</span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-xs font-bold sm:text-sm">
+                      {opt.countryName}
+                    </span>
+                    <span
+                      className={`block truncate text-[10px] ${
+                        active ? 'text-black/75' : 'text-zinc-400'
+                      }`}
+                    >
+                      {opt.label}
+                    </span>
+                  </span>
                 </span>
-                <span className="flex items-center gap-1.5">
+                <span className="flex shrink-0 items-center gap-1.5">
                   <span
                     className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-extrabold ${
                       active ? 'bg-black/15 text-black' : 'bg-zinc-800 text-zinc-300'
                     }`}
                   >
-                    {opt.shortLabel}
+                    {opt.defaultCurrency === 'BRL' ? 'R$' : 'US$'}
                   </span>
                   {active && <Check className="h-4 w-4" />}
                 </span>

@@ -37,7 +37,7 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
   onBalanceChanged,
   onRefreshUser,
 }) => {
-  const { formatMoney } = useCurrency();
+  const { currency, formatMoney } = useCurrency();
   const { t } = useI18n();
   const [wsConnected, setWsConnected] = useState(false);
   const [openRooms, setOpenRooms] = useState<RoomSummary[]>([]);
@@ -81,6 +81,7 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
             gameType: 'velha',
             mode: 'online',
             stakeCents: pendingAutoCreateRef.current,
+            stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
             token,
           }),
         );
@@ -171,6 +172,7 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
           gameType: 'velha',
           mode: 'online',
           stakeCents: autoCreateStakeCents,
+          stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
           token,
         }),
       );
@@ -201,6 +203,7 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
         gameType: 'velha',
         mode: 'online',
         stakeCents,
+        stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
         token,
       }),
     );
@@ -272,7 +275,7 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
               type="button"
               onClick={onBack}
               className="flex h-10 w-10 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-900 hover:text-white"
-              aria-label="Voltar"
+              aria-label={t('game.back')}
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
@@ -284,7 +287,7 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
             </div>
           </div>
           <span className="text-xs text-zinc-400">
-            {wsConnected ? 'Servidor Online' : 'Conectando...'}
+            {wsConnected ? t('game.serverOnline') : t('game.connecting')}
           </span>
         </div>
 
@@ -307,10 +310,10 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
         <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-2">
           <div className="rounded-xl border border-zinc-800 bg-[#0D0D0F] p-6">
             <h2 className="font-display text-2xl font-bold tracking-wide text-[#FACC15] uppercase">
-              Criar Mesa de Jogo da Velha
+              {t('game.createTableTitle', { game: t('games.velha.short') })}
             </h2>
             <p className="mt-1 text-sm text-zinc-400">
-              Complete 3 símbolos seguidos (X ou O). 15s por jogada (2 atrasos = perda por abandono), quem começa alterna e empate devolve a aposta. Aposta: {formatMoney(stakeCents)}.
+              {t('games.velha.desc')} ({formatMoney(stakeCents)})
             </p>
             <div className="mt-5">
               <button
@@ -319,17 +322,17 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
                 className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[#FACC15] px-4 py-2.5 text-sm font-bold text-black hover:bg-[#EAB308]"
               >
                 <Users className="h-4 w-4" />
-                <span>Criar Sala Online ({formatMoney(stakeCents)})</span>
+                <span>{t('game.createOnlineRoom', { stake: formatMoney(stakeCents) })}</span>
               </button>
             </div>
           </div>
 
           <div className="rounded-xl border border-zinc-800 bg-[#0D0D0F] p-6">
             <h2 className="font-display text-2xl font-bold tracking-wide text-white uppercase">
-              Entrar em Mesa Online
+              {t('game.joinWithCode')}
             </h2>
             <p className="mt-1 text-sm text-zinc-400">
-              Informe o código da mesa ou entre em uma sala aberta de outro jogador real.
+              {t('rooms.createDesc')}
             </p>
             <div className="mt-4 flex gap-2">
               <input
@@ -337,7 +340,7 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
                 maxLength={6}
                 value={joinCode}
                 onChange={(e) => setJoinCode(e.target.value)}
-                placeholder="Código (ex: 4821)"
+                placeholder={t('game.enterCodePlaceholder')}
                 className="font-mono-num min-h-[44px] flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 text-sm text-white placeholder-zinc-600 focus:border-[#FACC15] focus:outline-none"
               />
               <button
@@ -345,15 +348,17 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
                 onClick={() => handleJoinRoom(joinCode)}
                 className="min-h-[44px] rounded-lg bg-[#FACC15] px-5 text-sm font-bold text-black hover:bg-[#EAB308]"
               >
-                Entrar
+                {t('rooms.enter')}
               </button>
             </div>
 
             <div className="mt-5">
-              <div className="text-xs font-semibold text-zinc-400">Salas Abertas - Jogadores Reais Online</div>
+              <div className="text-xs font-semibold text-zinc-400">
+                {t('rooms.waitingTables', { count: openRooms.length })}
+              </div>
               {openRooms.length === 0 ? (
                 <p className="mt-2 text-xs text-zinc-400">
-                  Nenhum jogador online agora. Crie uma sala e aguarde um jogador real entrar.
+                  {t('rooms.emptyTitle')}
                 </p>
               ) : (
                 <div className="mt-2 space-y-2">
@@ -365,7 +370,7 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
                       <div className="text-xs">
                         <span className="font-semibold text-white">{r.hostName}</span>
                         <span className="mx-2 text-zinc-600">·</span>
-                        <span className="font-mono-num text-[#FACC15]">Código {r.code}</span>
+                        <span className="font-mono-num text-[#FACC15]">#{r.code}</span>
                         <span className="font-mono-num ml-2 font-bold text-emerald-400">
                           {formatMoney(r.stakeCents)}
                         </span>
@@ -375,7 +380,7 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
                         onClick={() => handleJoinRoom(r.code, r.stakeCents)}
                         className="min-h-[36px] rounded-md bg-[#FACC15] px-3 text-xs font-bold text-black hover:bg-[#EAB308]"
                       >
-                        Entrar
+                        {t('rooms.enter')}
                       </button>
                     </div>
                   ))}

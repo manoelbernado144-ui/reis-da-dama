@@ -40,8 +40,34 @@ export const supabase: SupabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON
   },
 });
 
-export function formatSupabaseAuthError(err: unknown): string {
-  if (!err) return 'Erro desconhecido na autenticação.';
+function getCurrentUiLangSafe(): 'pt' | 'es' | 'en' {
+  if (typeof window === 'undefined') return 'pt';
+  try {
+    const saved = window.localStorage.getItem('reis_da_dama_lang');
+    if (saved === 'pt') return 'pt';
+    if (saved === 'es') return 'es';
+    if (saved) return 'en';
+  } catch {
+    // ignore
+  }
+  return 'pt';
+}
+
+export function formatSupabaseAuthError(err: unknown, langOverride?: string): string {
+  const uiLang: 'pt' | 'es' | 'en' =
+    langOverride === 'pt'
+      ? 'pt'
+      : langOverride === 'es'
+        ? 'es'
+        : langOverride
+          ? 'en'
+          : getCurrentUiLangSafe();
+
+  if (!err) {
+    if (uiLang === 'es') return 'Error desconocido de autenticación.';
+    if (uiLang === 'en') return 'Unknown authentication error.';
+    return 'Erro desconhecido na autenticação.';
+  }
   const rawMsg =
     typeof err === 'string'
       ? err.trim()
@@ -55,21 +81,33 @@ export function formatSupabaseAuthError(err: unknown): string {
 
   const lower = rawMsg.toLowerCase();
   if (lower.includes('invalid login credentials') || lower.includes('invalid_credentials')) {
+    if (uiLang === 'es') return 'Correo o contraseña incorrectos. Verifica tus datos o crea una cuenta.';
+    if (uiLang === 'en') return 'Incorrect email or password. Check your details or click Sign Up if you do not have an account.';
     return 'E-mail ou senha incorretos. Verifique seus dados ou clique em Criar Conta caso ainda não tenha cadastro.';
   }
   if (lower.includes('email not confirmed')) {
+    if (uiLang === 'es') return 'Tu correo aún no ha sido confirmado. Revisa tu bandeja de entrada o spam.';
+    if (uiLang === 'en') return 'Your email has not been confirmed yet. Check your inbox (or spam) to confirm your registration.';
     return 'Seu e-mail ainda não foi confirmado. Verifique sua caixa de entrada (ou spam) para confirmar o cadastro.';
   }
   if (lower.includes('user already registered') || lower.includes('already been registered')) {
+    if (uiLang === 'es') return 'Este correo ya está registrado. Inicia sesión o usa "Olvidé mi contraseña".';
+    if (uiLang === 'en') return 'This email is already registered. Sign in or click "Forgot my password".';
     return 'Este e-mail já está cadastrado. Faça login ou clique em "Esqueci minha senha".';
   }
   if (lower.includes('password should be at least') || lower.includes('weak_password')) {
+    if (uiLang === 'es') return 'La contraseña debe tener al menos 6 caracteres.';
+    if (uiLang === 'en') return 'Password must be at least 6 characters.';
     return 'A senha deve ter pelo menos 6 caracteres.';
   }
   if (lower.includes('rate limit') || lower.includes('too many requests')) {
+    if (uiLang === 'es') return 'Demasiados intentos seguidos. Espera un momento e inténtalo de nuevo.';
+    if (uiLang === 'en') return 'Too many attempts in a row. Wait a moment and try again.';
     return 'Muitas tentativas em sequência. Aguarde alguns instantes e tente novamente.';
   }
   if (lower.includes('unable to validate email') || lower.includes('invalid format')) {
+    if (uiLang === 'es') return 'Ingresa un correo electrónico válido.';
+    if (uiLang === 'en') return 'Please enter a valid email address.';
     return 'Informe um endereço de e-mail válido.';
   }
 
@@ -80,9 +118,15 @@ export function formatSupabaseAuthError(err: unknown): string {
       return rec.name.trim();
     }
     if (typeof rec.code === 'string' && rec.code.trim()) {
-      return `Erro de autenticação (${rec.code.trim()}).`;
+      return uiLang === 'en'
+        ? `Authentication error (${rec.code.trim()}).`
+        : uiLang === 'es'
+          ? `Error de autenticación (${rec.code.trim()}).`
+          : `Erro de autenticação (${rec.code.trim()}).`;
     }
   }
+  if (uiLang === 'es') return 'No se pudo completar la autenticación. Inténtalo de nuevo.';
+  if (uiLang === 'en') return 'Could not complete authentication. Please try again.';
   return 'Não foi possível concluir a autenticação. Tente novamente.';
 }
 
@@ -101,6 +145,51 @@ function readStr(row: Record<string, unknown>, keys: string[]): string | null {
     if (typeof v === 'string' && v.trim()) return v.trim();
   }
   return null;
+}
+
+/**
+ * Persists the logged-in user's preferred language, country and default currency
+ * to Supabase Auth user_metadata and (best-effort) to `public.profiles`.
+ */
+export async function saveUserLocalePreferencesToSupabase(params: {
+  lang: string;
+  countryCode: string;
+  currency: CurrencyCode;
+}): Promise<void> {
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    const userId = session?.user?.id;
+    if (!userId) return;
+
+    await supabase.auth.updateUser({
+      data: {
+        preferred_language: params.lang,
+        country_code: params.countryCode,
+        currency: params.currency,
+      },
+    });
+
+    // Best-effort profile table update (tries full payload, falls back to subset if some columns don't exist)
+    const { error: fullErr } = await supabase
+      .from('profiles')
+      .update({
+        preferred_language: params.lang,
+        country_code: params.countryCode,
+        currency: params.currency,
+      })
+      .eq('id', userId);
+
+    if (fullErr) {
+      await supabase
+        .from('profiles')
+        .update({ country_code: params.countryCode })
+        .eq('id', userId);
+    }
+  } catch {
+    // Non-blocking: localStorage already retains the user's locale preference
+  }
 }
 
 /**
@@ -165,7 +254,13 @@ export async function fetchOrSyncSupabaseUserProfile(
     'BR';
   const currency: CurrencyCode =
     (readStr(row, ['currency', 'moeda']) as CurrencyCode | null) ||
+    (readStr(meta, ['currency']) as CurrencyCode | null) ||
     (countryCode === 'BR' ? 'BRL' : 'USD');
+
+  const preferredLanguage =
+    readStr(row, ['preferred_language', 'idioma', 'lang']) ||
+    readStr(meta, ['preferred_language', 'lang']) ||
+    undefined;
 
   const rawRole = readStr(row, ['role', 'cargo']) || readStr(meta, ['role']);
   const role: 'admin' | 'player' = rawRole === 'admin' ? 'admin' : 'player';
@@ -190,6 +285,7 @@ export async function fetchOrSyncSupabaseUserProfile(
     avatarUrl,
     countryCode,
     currency,
+    preferredLanguage: preferredLanguage as User['preferredLanguage'],
     balanceCents: Math.round(safeFichas * 100),
     withdrawBalanceCents: Math.round(safeDolar * 100),
     saldoFichas: safeFichas,

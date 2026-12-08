@@ -65,6 +65,7 @@ import {
   fetchSupabaseComissoes,
   fetchSupabaseMatchHistory,
   fetchSupabasePagamentos,
+  fetchSupabasePlatformFxAndFeeSettings,
   fetchSupabasePlatformProfitsBundle,
   fetchSupabaseProfileByIdOrEmail,
   fetchSupabaseRecentPendingPayments,
@@ -79,6 +80,7 @@ import {
   invokeSupabaseCriarPix,
   markSupabaseAdminSaquePaid,
   markSupabasePaymentRejected,
+  recordSupabaseAdminLedgerEntry,
   supabaseAuthLogin,
   supabaseAuthRefreshSession,
   supabaseAuthRegister,
@@ -652,11 +654,16 @@ const SESSION_SECRET =
 const DEPOSIT_MIN_CENTS = 200; // R$ 2,00
 const DEPOSIT_MAX_CENTS = 500_000; // R$ 5.000,00
 const WITHDRAW_MIN_CENTS = 1_000; // R$ 10,00
+const WITHDRAW_MIN_USD_CENTS = 1_000; // US$ 10,00
 const WITHDRAW_MAX_CENTS = 500_000; // R$ 5.000,00
 const REFERRAL_BONUS_CENTS = 0; // Sem créditos fake — apenas saldo real de Pix aprovado
 const QUICK_ROOM_CHAT_MESSAGES = ['Bora jogar?', 'Sua vez!', 'Boa jogada!'] as const;
-const ALLOWED_STAKES_CENTS = [200, 500, 1000, 2000, 5000, 10000];
+const GLOBAL_MIN_STAKE_BRL_CENTS = 200; // R$ 2,00
+const GLOBAL_MIN_STAKE_USD_CENTS = 500; // US$ 5,00
+const GLOBAL_MAX_STAKE_BRL_CENTS = 500_000; // R$ 5.000,00
+const GLOBAL_MAX_STAKE_USD_CENTS = 100_000; // US$ 1.000,00
 const ARENA_FEE_RATE = 0.1;
+let currentAdminFeeRate = ARENA_FEE_RATE;
 const APPS_SCRIPT_PIX_URL = (
   process.env.APPS_SCRIPT_PIX_URL ||
   'https://script.google.com/macros/s/AKfycbxWr_aO28Vk763kdTgs1bbl7pgPFYExY3LLiCaAHo66r77VNJCJKO98pitNTxNDA7hgjg/exec'
@@ -667,7 +674,7 @@ const PIX_VERIFY_APPS_SCRIPT_URL = (
 ).trim();
 const MERCADOPAGO_PAYER_EMAIL = (process.env.MERCADOPAGO_PAYER_EMAIL || ADMIN_EMAIL).trim();
 
-const DEFAULT_BRL_PER_USD = 5.8;
+const DEFAULT_BRL_PER_USD = 5.5;
 const envUsdRate = Number(process.env.USD_TO_BRL_RATE);
 let currentBrlPerUsdRate =
   Number.isFinite(envUsdRate) && envUsdRate > 1 && envUsdRate < 50
@@ -694,6 +701,25 @@ const BRAZIL_TIMEZONES = new Set([
 ]);
 
 async function refreshLiveFxRate(): Promise<void> {
+  // 1. Prefer configurable base exchange rate and admin fee from Supabase `platform_settings` (id = 1)
+  try {
+    const sbSettings = await fetchSupabasePlatformFxAndFeeSettings();
+    if (sbSettings.ok) {
+      currentAdminFeeRate = Math.min(1, Math.max(0, sbSettings.adminFeePercentage / 100));
+      if (
+        typeof sbSettings.usdToBrlRate === 'number' &&
+        Number.isFinite(sbSettings.usdToBrlRate) &&
+        sbSettings.usdToBrlRate >= 1 &&
+        sbSettings.usdToBrlRate <= 50
+      ) {
+        currentBrlPerUsdRate = Math.round(sbSettings.usdToBrlRate * 10000) / 10000;
+        return;
+      }
+    }
+  } catch {
+    // fallback below
+  }
+
   if (Number.isFinite(envUsdRate) && envUsdRate > 1 && envUsdRate < 50) return;
   try {
     const res = await fetch('https://api.frankfurter.app/latest?from=USD&to=BRL', {
@@ -713,18 +739,20 @@ async function refreshLiveFxRate(): Promise<void> {
 void refreshLiveFxRate();
 setInterval(() => {
   void refreshLiveFxRate();
-}, 1000 * 60 * 60 * 6).unref();
+}, 1000 * 60 * 15).unref();
 
 const BAN_MESSAGE = 'Conta suspensa por violação das regras';
 
-function computeAdminFeeCents(stakeCents: number): number {
-  const totalPrizeCents = stakeCents * 2;
-  return Math.round(totalPrizeCents * ARENA_FEE_RATE);
+function computeAdminFeeCents(stakeCents: number, players = 2): number {
+  const safePlayers = Math.max(2, Math.floor(players));
+  const totalPrizeCents = stakeCents * safePlayers;
+  return Math.round(totalPrizeCents * currentAdminFeeRate);
 }
 
-function computePayoutCents(stakeCents: number): number {
-  const totalPrizeCents = stakeCents * 2;
-  return totalPrizeCents - computeAdminFeeCents(stakeCents);
+function computePayoutCents(stakeCents: number, players = 2): number {
+  const safePlayers = Math.max(2, Math.floor(players));
+  const totalPrizeCents = stakeCents * safePlayers;
+  return Math.max(0, totalPrizeCents - computeAdminFeeCents(stakeCents, safePlayers));
 }
 
 function brlCentsToUsdCents(brlCents: number): number {
@@ -2726,10 +2754,20 @@ function settleRoom(room: GameRoom, winnerSlot: 1 | 2 | 0): void {
       if (commission10Cents > 0) {
         const winnerName =
           winnerUser?.name || (winnerSlot === 1 ? room.p1Name : room.p2Name || 'Jogador');
+        const feePctApplied = Math.round(currentAdminFeeRate * 10000) / 100;
         void recordCarteiraAdmEntrada({
           amountCents: commission10Cents,
           referencia: `${feePrefix}_${room.id}`,
-          descricao: `Taxa ADM (10%) · ${matchTitle} Sala #${room.code} · Vencedor: ${winnerName}`,
+          descricao: `Taxa ADM (${feePctApplied}%) · ${matchTitle} Sala #${room.code} · Vencedor: ${winnerName}`,
+        });
+        void recordSupabaseAdminLedgerEntry({
+          gameSlug: room.gameType,
+          roomId: room.id,
+          currency: 'BRL',
+          totalPot: totalPrizeCents / 100,
+          feePercentageApplied: feePctApplied,
+          adminProfit: commission10Cents / 100,
+          winnerPayout: playerPayout90Cents / 100,
         });
       }
     } else if (winnerSlot === 0) {
@@ -2867,7 +2905,8 @@ function settleDominoRoom(room: GameRoom): void {
     winnerSlots.length === 0 ? 0 : winnerSlots[0] === 1 || winnerSlots[0] === 2 ? winnerSlots[0] : 1;
 
   const totalPotCents = room.stakeCents * maxPlayers;
-  const commission10Cents = winnerSlots.length > 0 ? Math.round(totalPotCents * 0.1) : 0;
+  const commission10Cents =
+    winnerSlots.length > 0 ? Math.round(totalPotCents * currentAdminFeeRate) : 0;
   const netPayoutCents = winnerSlots.length > 0 ? Math.max(0, totalPotCents - commission10Cents) : 0;
   const modeLabel =
     d.dominoMode === '2v2' ? 'Duplas 2x2' : d.dominoMode === '4p_free' ? '4 Jogadores' : '1x1';
@@ -3005,10 +3044,20 @@ function settleDominoRoom(room: GameRoom): void {
         nowIso,
       );
 
+      const feePctApplied = Math.round(currentAdminFeeRate * 10000) / 100;
       void recordCarteiraAdmEntrada({
         amountCents: commission10Cents,
         referencia: `DOMINO_ADM_FEE_${room.id}`,
-        descricao: `Taxa ADM (10%) · ${gameTitle} Sala #${room.code} · Vencedor: ${winnerNames.join(' & ') || 'Jogador'}`,
+        descricao: `Taxa ADM (${feePctApplied}%) · ${gameTitle} Sala #${room.code} · Vencedor: ${winnerNames.join(' & ') || 'Jogador'}`,
+      });
+      void recordSupabaseAdminLedgerEntry({
+        gameSlug: 'domino',
+        roomId: room.id,
+        currency: 'BRL',
+        totalPot: totalPotCents / 100,
+        feePercentageApplied: feePctApplied,
+        adminProfit: commission10Cents / 100,
+        winnerPayout: netPayoutCents / 100,
       });
     }
   } else {
@@ -3174,7 +3223,8 @@ function settleTrucoRoom(room: GameRoom): void {
   room.winnerSlot = t.winnerTeam === 1 ? 1 : t.winnerTeam === 2 ? 2 : 0;
 
   const totalPotCents = room.stakeCents * maxPlayers;
-  const commission10Cents = winnerSlots.length > 0 ? Math.round(totalPotCents * 0.1) : 0;
+  const commission10Cents =
+    winnerSlots.length > 0 ? Math.round(totalPotCents * currentAdminFeeRate) : 0;
   const netPayoutCents = winnerSlots.length > 0 ? Math.max(0, totalPotCents - commission10Cents) : 0;
   const modeLabel =
     t.trucoMode === '3v3' ? 'Trios 3x3' : t.trucoMode === '2v2' ? 'Duplas 2x2' : '1x1';
@@ -3311,10 +3361,20 @@ function settleTrucoRoom(room: GameRoom): void {
         nowIso,
       );
 
+      const feePctApplied = Math.round(currentAdminFeeRate * 10000) / 100;
       void recordCarteiraAdmEntrada({
         amountCents: commission10Cents,
         referencia: `TRUCO_ADM_FEE_${room.id}`,
-        descricao: `Taxa ADM (10%) · ${gameTitle} Sala #${room.code} · Vencedor: ${winnerNames.join(' & ') || 'Equipe'}`,
+        descricao: `Taxa ADM (${feePctApplied}%) · ${gameTitle} Sala #${room.code} · Vencedor: ${winnerNames.join(' & ') || 'Equipe'}`,
+      });
+      void recordSupabaseAdminLedgerEntry({
+        gameSlug: 'truco',
+        roomId: room.id,
+        currency: 'BRL',
+        totalPot: totalPotCents / 100,
+        feePercentageApplied: feePctApplied,
+        adminProfit: commission10Cents / 100,
+        winnerPayout: netPayoutCents / 100,
       });
     }
   }
@@ -5593,7 +5653,11 @@ async function startServer() {
     const currencyRate = getBrlPerCurrencyRateServer(reqCurrency);
 
     const minDisplayCents =
-      reqCurrency === 'BRL' ? WITHDRAW_MIN_CENTS : Math.ceil(WITHDRAW_MIN_CENTS / currencyRate);
+      reqCurrency === 'BRL'
+        ? WITHDRAW_MIN_CENTS
+        : reqCurrency === 'USD'
+          ? WITHDRAW_MIN_USD_CENTS
+          : Math.ceil(WITHDRAW_MIN_CENTS / currencyRate);
     const maxDisplayCents =
       reqCurrency === 'BRL' ? WITHDRAW_MAX_CENTS : Math.floor(WITHDRAW_MAX_CENTS / currencyRate);
 
@@ -5601,12 +5665,17 @@ async function startServer() {
       if (Number.isFinite(inputCents) && inputCents <= 0) {
         recordViolation(req.user, 'fraud', `Tentativa de saque com valor adulterado (${inputCents})`);
       }
-      res.status(400).json({
-        error:
-          reqCurrency !== 'BRL'
+      const errMessage =
+        Number.isInteger(inputCents) && inputCents < minDisplayCents
+          ? reqCurrency === 'USD'
+            ? 'O valor mínimo para saque em Dólar é de US$ 10,00.'
+            : reqCurrency === 'BRL'
+              ? 'O valor mínimo para saque é de R$ 10,00.'
+              : `O valor mínimo para saque é de ${formatNativeCurrencyServer(minDisplayCents, reqCurrency)}.`
+          : reqCurrency !== 'BRL'
             ? `Valor de saque inválido. O mínimo é ${formatNativeCurrencyServer(minDisplayCents, reqCurrency)} e o máximo é ${formatNativeCurrencyServer(maxDisplayCents, reqCurrency)}.`
-            : 'Valor de saque inválido. O mínimo é R$ 10,00 e o máximo é R$ 5.000,00.',
-      });
+            : 'Valor de saque inválido. O mínimo é R$ 10,00 e o máximo é R$ 5.000,00.';
+      res.status(400).json({ error: errMessage });
       return;
     }
 
@@ -5674,6 +5743,8 @@ async function startServer() {
 
     const sbAdminSaque = await insertSupabaseAdminSaque({
       amountCents: brlCents,
+      currency: reqCurrency,
+      requestedAmountCents: inputCents,
       destino: destinoParts.join(' | '),
       status: 'pendente',
       pixKey: paymentMethod === 'pix' ? pixKey : paypalEmail,
@@ -6119,9 +6190,12 @@ async function startServer() {
     res.json(result);
   });
 
-  // Atualiza a porcentagem de comissão da plataforma (`platform_settings`, id = 1)
+  // Atualiza a porcentagem de comissão e cotação base da plataforma (`platform_settings`, id = 1)
   app.put('/api/admin/platform-settings', requireAdminSession, async (req: AuthedRequest, res: Response) => {
-    const body = (req.body || {}) as { admin_fee_percentage?: unknown };
+    const body = (req.body || {}) as {
+      admin_fee_percentage?: unknown;
+      usd_to_brl_rate?: unknown;
+    };
     const parsed =
       typeof body.admin_fee_percentage === 'number'
         ? body.admin_fee_percentage
@@ -6130,10 +6204,31 @@ async function startServer() {
       res.status(400).json({ ok: false, error: 'A taxa deve ser um número válido entre 0% e 100%.' });
       return;
     }
-    const result = await updateSupabasePlatformFeePercentage(parsed);
+
+    let parsedRate: number | undefined;
+    if (body.usd_to_brl_rate !== undefined && body.usd_to_brl_rate !== null && body.usd_to_brl_rate !== '') {
+      const rateNum =
+        typeof body.usd_to_brl_rate === 'number'
+          ? body.usd_to_brl_rate
+          : Number(String(body.usd_to_brl_rate).replace(',', '.'));
+      if (!Number.isFinite(rateNum) || rateNum < 1 || rateNum > 50) {
+        res.status(400).json({
+          ok: false,
+          error: 'A cotação base (1 US$ em R$) deve estar entre 1,00 e 50,00.',
+        });
+        return;
+      }
+      parsedRate = Math.round(rateNum * 10000) / 10000;
+    }
+
+    const result = await updateSupabasePlatformFeePercentage(parsed, parsedRate);
     if (!result.ok) {
       res.status(result.configured ? 500 : 503).json(result);
       return;
+    }
+    currentAdminFeeRate = Math.min(1, Math.max(0, parsed / 100));
+    if (parsedRate !== undefined) {
+      currentBrlPerUsdRate = parsedRate;
     }
     res.json(result);
   });
@@ -6868,8 +6963,7 @@ async function startServer() {
     const pixKey = pixKeyInput || savedBrl?.pixKey || '';
     const paypalEmail = paypalInput || savedUsd?.paypalEmail || '';
 
-    const minCents =
-      currency === 'USD' ? Math.ceil(WITHDRAW_MIN_CENTS / currentBrlPerUsdRate) : WITHDRAW_MIN_CENTS;
+    const minCents = currency === 'USD' ? WITHDRAW_MIN_USD_CENTS : WITHDRAW_MIN_CENTS;
     const maxCents =
       currency === 'USD' ? Math.floor(WITHDRAW_MAX_CENTS / currentBrlPerUsdRate) : WITHDRAW_MAX_CENTS;
 
@@ -8476,16 +8570,46 @@ async function startServer() {
           );
           return;
         }
-        const stakeCents = Number(msg.stakeCents);
+        const stakeCents = Math.round(Number(msg.stakeCents));
+        const creatorCurrency: 'BRL' | 'USD' =
+          msg.stakeCurrency === 'USD'
+            ? 'USD'
+            : msg.stakeCurrency === 'BRL'
+              ? 'BRL'
+              : user.currency === 'BRL'
+                ? 'BRL'
+                : 'USD';
 
-        if (!Number.isInteger(stakeCents) || !ALLOWED_STAKES_CENTS.includes(stakeCents)) {
+        // Matchmaking Global: valida o valor mínimo unificado pela moeda do criador
+        // (R$ 2,00 para BRL ou US$ 5,00 para USD, convertido proporcionalmente para o saldo canônico em centavos BRL)
+        const minRequiredBrlCents =
+          creatorCurrency === 'USD'
+            ? Math.max(
+                GLOBAL_MIN_STAKE_BRL_CENTS,
+                usdCentsToBrlCents(GLOBAL_MIN_STAKE_USD_CENTS) - 2,
+              )
+            : GLOBAL_MIN_STAKE_BRL_CENTS;
+        const maxAllowedBrlCents =
+          creatorCurrency === 'USD'
+            ? Math.max(GLOBAL_MAX_STAKE_BRL_CENTS, usdCentsToBrlCents(GLOBAL_MAX_STAKE_USD_CENTS))
+            : GLOBAL_MAX_STAKE_BRL_CENTS;
+
+        if (
+          !Number.isInteger(stakeCents) ||
+          stakeCents < minRequiredBrlCents ||
+          stakeCents > maxAllowedBrlCents
+        ) {
           if (Number.isFinite(stakeCents) && stakeCents <= 0) {
             recordViolation(user, 'fraud', `Tentativa de criar sala com aposta adulterada (${stakeCents})`);
           }
+          const minDisplay =
+            creatorCurrency === 'USD'
+              ? formatUsdServer(GLOBAL_MIN_STAKE_USD_CENTS)
+              : formatBrlServer(GLOBAL_MIN_STAKE_BRL_CENTS);
           ws.send(
             JSON.stringify({
               type: 'room:error',
-              error: `Sem aposta não entra na partida. Escolha um valor a partir de ${formatMoneyServer(DEPOSIT_MIN_CENTS, user.currency)}.`,
+              error: `Entrada mínima obrigatória: ${minDisplay} (${formatBrlServer(GLOBAL_MIN_STAKE_BRL_CENTS)} em Real / ${formatUsdServer(GLOBAL_MIN_STAKE_USD_CENTS)} em Dólar).`,
             }),
           );
           return;
@@ -8550,10 +8674,10 @@ async function startServer() {
           gameType,
           mode: 'online',
           stakeCents,
-          payoutCents:
-            gameType === 'domino' || gameType === 'truco'
-              ? Math.round(stakeCents * maxPlayers * 0.9)
-              : computePayoutCents(stakeCents),
+          payoutCents: computePayoutCents(
+            stakeCents,
+            gameType === 'domino' || gameType === 'truco' ? maxPlayers : 2,
+          ),
           status: 'waiting',
           winnerSlot: null,
           settled: false,

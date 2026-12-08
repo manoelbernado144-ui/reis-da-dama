@@ -34,7 +34,10 @@ Deno.serve(async (req: Request) => {
     };
 
     const rawValor = body.valor ?? body.fichas;
-    const valorNum = Number(rawValor);
+    const valorNum =
+      typeof rawValor === 'string'
+        ? Number(rawValor.trim().replace(',', '.'))
+        : Number(rawValor);
     if (!Number.isFinite(valorNum) || valorNum < MIN_PIX_VALOR) {
       return jsonResponse({ error: 'Valor mínimo para depósito via Pix é R$ 2,00.' }, 400);
     }

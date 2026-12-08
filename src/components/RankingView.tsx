@@ -68,10 +68,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
       ) : players.length === 0 ? (
         <div className="mt-8 rounded-xl border border-zinc-800 bg-[#0D0D0F] p-8 text-center">
           <Trophy className="mx-auto h-8 w-8 text-[#FACC15]" />
-          <p className="mt-3 text-sm font-semibold text-white">Nenhum jogador classificado ainda.</p>
-          <p className="mt-1 text-xs text-zinc-400">
-            Finalize uma partida contra outro jogador real para inaugurar o ranking.
-          </p>
+          <p className="mt-3 text-sm font-semibold text-white">{t('ranking.emptyTitle')}</p>
+          <p className="mt-1 text-xs text-zinc-400">{t('ranking.emptyDesc')}</p>
         </div>
       ) : (
         <div className="mt-6 overflow-x-auto rounded-xl border border-zinc-800 bg-[#0D0D0F]">
@@ -79,11 +77,11 @@ export const RankingView: React.FC<RankingViewProps> = ({
             <thead>
               <tr className="border-b border-zinc-800 text-xs font-semibold text-zinc-400">
                 <th className="px-4 py-3.5">#</th>
-                <th className="px-4 py-3.5">Jogador</th>
-                <th className="px-4 py-3.5">Emblema</th>
-                <th className="px-4 py-3.5 text-right">Vitórias</th>
-                <th className="px-4 py-3.5 text-right">V / E / D</th>
-                <th className="px-4 py-3.5 text-right">Jogos</th>
+                <th className="px-4 py-3.5">{t('ranking.colPlayer')}</th>
+                <th className="px-4 py-3.5">{t('ranking.colBadge')}</th>
+                <th className="px-4 py-3.5 text-right">{t('ranking.colWins')}</th>
+                <th className="px-4 py-3.5 text-right">{t('ranking.colRecord')}</th>
+                <th className="px-4 py-3.5 text-right">{t('ranking.colMatches')}</th>
                 <th className="px-4 py-3.5 text-right">({currencySymbol})</th>
                 {canCallPlayers && <th className="px-4 py-3.5 text-right" />}
               </tr>
@@ -102,7 +100,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   >
                     <td className="font-mono-num px-4 py-3.5 font-bold">
                       <span className={idx < 2 ? 'text-[#FACC15]' : 'text-zinc-400'}>
-                        {idx + 1}º
+                        #{idx + 1}
                       </span>
                     </td>
                     <td className="px-4 py-3.5">
@@ -116,7 +114,11 @@ export const RankingView: React.FC<RankingViewProps> = ({
                         />
                         <div className="font-semibold text-white">
                           {p.name}
-                          {isMe && <span className="ml-2 text-xs text-[#FACC15]">(Você)</span>}
+                          {isMe && (
+                            <span className="ml-2 text-xs text-[#FACC15]">
+                              {t('ranking.youTag')}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </td>

@@ -396,8 +396,8 @@ export const DominoGame: React.FC<DominoGameProps> = ({
   onBalanceChanged,
   onRefreshUser,
 }) => {
-  const { formatMoney } = useCurrency();
-  const { lang, currentOption } = useI18n();
+  const { currency, formatMoney } = useCurrency();
+  const { lang, currentOption, t } = useI18n();
 
   const [selectedMode, setSelectedMode] = useState<DominoMode>('1v1');
   const [selectedStakeCents, setSelectedStakeCents] = useState<number>(200);
@@ -586,6 +586,7 @@ export const DominoGame: React.FC<DominoGameProps> = ({
             gameType: 'domino',
             dominoMode: selectedMode,
             stakeCents: autoCreateStakeCents,
+            stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
             mode: 'online',
             lang: langRef.current,
           }),
@@ -701,6 +702,7 @@ export const DominoGame: React.FC<DominoGameProps> = ({
         gameType: 'domino',
         dominoMode: selectedMode,
         stakeCents: selectedStakeCents,
+        stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
         mode: 'online',
         lang,
       }),
@@ -1367,30 +1369,24 @@ export const DominoGame: React.FC<DominoGameProps> = ({
                 </p>
               )}
 
-              {/* Automatic Payout & 10% ADM Fee Breakdown (Online matches) */}
+              {/* Match Payout Summary (Online matches) */}
               {!soloActive && totalPotCents > 0 && (
-                <div className="mx-auto mt-3 grid max-w-xl grid-cols-3 gap-2 rounded-xl border border-zinc-800 bg-zinc-900/90 p-3 text-xs">
+                <div className="mx-auto mt-3 grid max-w-md grid-cols-2 gap-2 rounded-xl border border-zinc-800 bg-zinc-900/90 p-3 text-xs">
                   <div>
-                    <div className="text-[10px] font-bold text-zinc-400 uppercase">Pote Total</div>
+                    <div className="text-[10px] font-bold text-zinc-400 uppercase">
+                      {t('stake.potBreakdown', { entry: formatMoney(stakeCents) })}
+                    </div>
                     <div className="font-mono-num mt-0.5 font-black text-white">
-                      {formatMoney(totalPotCents)}
+                      {formatMoney(stakeCents)}
                     </div>
                   </div>
                   <div>
                     <div className="text-[10px] font-bold text-zinc-400 uppercase">
-                      Taxa ADM (10%)
-                    </div>
-                    <div className="font-mono-num mt-0.5 font-black text-amber-400">
-                      {activeDomino.winType === 'draw' ? formatMoney(0) : formatMoney(admFeeCents)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] font-bold text-zinc-400 uppercase">
-                      {activeDomino.dominoMode === '2v2' ? 'Prêmio Dupla (90%)' : 'Prêmio Líquido'}
+                      {t('stake.winnerPrize')}
                     </div>
                     <div className="font-mono-num mt-0.5 font-black text-emerald-400">
                       {activeDomino.winType === 'draw'
-                        ? 'Reembolsado'
+                        ? formatMoney(stakeCents)
                         : formatMoney(netPrizeCents)}
                     </div>
                   </div>
@@ -1629,15 +1625,13 @@ export const DominoGame: React.FC<DominoGameProps> = ({
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#0D0D10] px-3 py-2 text-xs font-bold text-zinc-200 hover:border-[#FACC15] hover:text-white"
           >
             <ArrowLeft className="h-4 w-4" />
-            <span>Voltar</span>
+            <span>{t('game.back')}</span>
           </button>
           <div>
             <h1 className="font-display text-2xl font-black tracking-wide text-white uppercase sm:text-3xl">
-              Dominó <span className="text-[#FACC15]">Online</span>
+              {t('games.domino.title').replace(/^\d+\.\s*/, '')}
             </h1>
-            <p className="text-xs text-zinc-400">
-              Regras oficiais (2 ou 4 jogadores), bandeira ao vivo do seu país e balão de fala em tempo real.
-            </p>
+            <p className="text-xs text-zinc-400">{t('games.domino.desc')}</p>
           </div>
         </div>
 
@@ -1718,34 +1712,26 @@ export const DominoGame: React.FC<DominoGameProps> = ({
         onOpenWallet={onOpenWallet}
       />
 
-      {/* DOMINO SPECIFIC POT & 90/10 PAYOUT SUMMARY + CREATE/JOIN ACTIONS */}
+      {/* DOMINO ENTRY & FINAL WINNER PAYOUT SUMMARY + CREATE/JOIN ACTIONS */}
       <div className="mt-4 rounded-xl border border-emerald-500/30 bg-[#0D0D10] p-4 sm:p-5">
-        <div className="grid gap-3 text-xs sm:grid-cols-3">
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
           <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
             <div className="text-[10px] font-bold text-zinc-400 uppercase">
-              Pote da Mesa ({maxPlayersPreview}× {formatMoney(selectedStakeCents)})
+              {t('stake.potBreakdown', { entry: `${maxPlayersPreview}×` })}
             </div>
             <div className="font-mono-num mt-1 text-lg font-black text-white">
-              {formatMoney(potPreview)}
-            </div>
-          </div>
-          <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
-            <div className="text-[10px] font-bold text-zinc-400 uppercase">
-              Taxa Automática (10% ADM)
-            </div>
-            <div className="font-mono-num mt-1 text-lg font-black text-amber-400">
-              {formatMoney(admFeePreview)}
+              {formatMoney(selectedStakeCents)}
             </div>
           </div>
           <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 p-3">
             <div className="text-[10px] font-bold text-emerald-300 uppercase">
-              {selectedMode === '2v2' ? 'Prêmio Dupla (50% cada)' : 'Prêmio Líquido (90%)'}
+              {t('stake.winnerPrize')}
             </div>
             <div className="font-mono-num mt-1 text-lg font-black text-emerald-400">
               {formatMoney(netPrizePreview)}
               {selectedMode === '2v2' && (
                 <span className="ml-1.5 text-[11px] font-bold text-emerald-200">
-                  ({formatMoney(Math.floor(netPrizePreview / 2))}/cada)
+                  ({formatMoney(Math.floor(netPrizePreview / 2))})
                 </span>
               )}
             </div>
@@ -1760,7 +1746,7 @@ export const DominoGame: React.FC<DominoGameProps> = ({
           >
             <Crown className="h-4 w-4" />
             <span>
-              Criar Mesa de Dominó ({selectedMode === '1v1' ? '1x1' : selectedMode === '2v2' ? '2x2' : '4P'} · {formatMoney(selectedStakeCents)})
+              {t('game.createTableTitle', { game: t('games.domino.short') })} ({selectedMode === '1v1' ? '1x1' : selectedMode === '2v2' ? '2x2' : '4P'} · {formatMoney(selectedStakeCents)})
             </span>
           </button>
 
@@ -1777,14 +1763,14 @@ export const DominoGame: React.FC<DominoGameProps> = ({
               maxLength={6}
               value={joinCodeInput}
               onChange={(e) => setJoinCodeInput(e.target.value)}
-              placeholder="Código da mesa"
+              placeholder={t('game.enterCodePlaceholder')}
               className="font-mono-num min-h-[46px] w-36 rounded-xl border border-zinc-700 bg-zinc-950 px-3 text-center text-sm font-bold text-white placeholder-zinc-500 focus:border-[#FACC15] focus:outline-none"
             />
             <button
               type="submit"
               className="min-h-[46px] rounded-xl border border-[#FACC15]/60 bg-[#FACC15]/15 px-4 text-xs font-black text-[#FACC15] hover:bg-[#FACC15]/25"
             >
-              Entrar
+              {t('rooms.enter')}
             </button>
           </form>
         </div>
@@ -1794,16 +1780,16 @@ export const DominoGame: React.FC<DominoGameProps> = ({
       <div className="mt-6 rounded-xl border border-zinc-800 bg-[#0D0D10] p-4 sm:p-5">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="font-display text-lg font-extrabold tracking-wide text-white uppercase">
-            Mesas de Dominó Abertas ({openRooms.length})
+            {t('rooms.waitingTables', { count: openRooms.length })}
           </h2>
           <span className="text-[11px] font-semibold text-zinc-400">
-            Atualização em tempo real
+            {t('rooms.live')}
           </span>
         </div>
 
         {openRooms.length === 0 ? (
           <p className="rounded-lg border border-dashed border-zinc-800 py-6 text-center text-xs text-zinc-500">
-            Nenhuma mesa aguardando no momento. Crie uma mesa acima ou jogue o Treino Solo vs IA!
+            {t('rooms.emptyTitle')}
           </p>
         ) : (
           <div className="grid gap-3 sm:grid-cols-2">

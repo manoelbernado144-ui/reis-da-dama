@@ -19,6 +19,7 @@ import {
   type AdminLedgerRow,
   type AdminProfitSummaryRow,
   DEFAULT_ADMIN_FEE_PERCENTAGE,
+  DEFAULT_USD_TO_BRL_RATE,
   type PlatformSettingsRecord,
   fetchAllPlatformProfitsDirect,
   formatGameSlugLabel,
@@ -28,6 +29,7 @@ import {
   normalizeAdminProfitSummaryRow,
   normalizePlatformSettingsRow,
   parseAdminFeePercentageInput,
+  parseUsdToBrlRateInput,
   round2NonNeg,
   updatePlatformFeePercentageDirect,
 } from '../lib/adminPlatformProfits';
@@ -60,9 +62,11 @@ export const AdminPlatformProfitsSection: React.FC<AdminPlatformProfitsSectionPr
   const [settings, setSettings] = useState<PlatformSettingsRecord>({
     id: 1,
     admin_fee_percentage: DEFAULT_ADMIN_FEE_PERCENTAGE,
+    usd_to_brl_rate: DEFAULT_USD_TO_BRL_RATE,
     updated_at: null,
   });
   const [feeInput, setFeeInput] = useState<string>(String(DEFAULT_ADMIN_FEE_PERCENTAGE));
+  const [fxRateInput, setFxRateInput] = useState<string>(DEFAULT_USD_TO_BRL_RATE.toFixed(2));
   const [savingFee, setSavingFee] = useState(false);
   const [feeFeedback, setFeeFeedback] = useState<string | null>(null);
   const [feeError, setFeeError] = useState<string | null>(null);
@@ -91,6 +95,7 @@ export const AdminPlatformProfitsSection: React.FC<AdminPlatformProfitsSectionPr
       setSettings(nextSettings);
       if (syncInput) {
         setFeeInput(String(nextSettings.admin_fee_percentage));
+        setFxRateInput(Number(nextSettings.usd_to_brl_rate || DEFAULT_USD_TO_BRL_RATE).toFixed(2));
       }
       setSummaryRows(nextSummary);
       setLedgerRows(nextLedger);
@@ -213,6 +218,12 @@ export const AdminPlatformProfitsSection: React.FC<AdminPlatformProfitsSectionPr
       return;
     }
 
+    const rateCheck = parseUsdToBrlRateInput(fxRateInput);
+    if (!rateCheck.valid) {
+      setFeeError(rateCheck.error || 'Cotação base inválida.');
+      return;
+    }
+
     setSavingFee(true);
     try {
       let savedSettings: PlatformSettingsRecord | null = null;
@@ -226,7 +237,10 @@ export const AdminPlatformProfitsSection: React.FC<AdminPlatformProfitsSectionPr
               'Content-Type': 'application/json',
               Authorization: `Bearer ${adminToken}`,
             },
-            body: JSON.stringify({ admin_fee_percentage: check.value }),
+            body: JSON.stringify({
+              admin_fee_percentage: check.value,
+              usd_to_brl_rate: rateCheck.value,
+            }),
           });
 
           if (res.status === 401 || res.status === 403) {
@@ -248,7 +262,11 @@ export const AdminPlatformProfitsSection: React.FC<AdminPlatformProfitsSectionPr
               return;
             }
             savedSettings = normalizePlatformSettingsRow(
-              parsed.data.settings || { id: 1, admin_fee_percentage: check.value },
+              parsed.data.settings || {
+                id: 1,
+                admin_fee_percentage: check.value,
+                usd_to_brl_rate: rateCheck.value,
+              },
             );
           }
         } catch {
@@ -257,7 +275,7 @@ export const AdminPlatformProfitsSection: React.FC<AdminPlatformProfitsSectionPr
       }
 
       if (!apiHandled) {
-        const directRes = await updatePlatformFeePercentageDirect(check.value);
+        const directRes = await updatePlatformFeePercentageDirect(check.value, rateCheck.value);
         if (!directRes.ok) {
           setFeeError(directRes.error || 'Erro ao salvar taxa em platform_settings.');
           return;
@@ -265,6 +283,7 @@ export const AdminPlatformProfitsSection: React.FC<AdminPlatformProfitsSectionPr
         savedSettings = directRes.settings || {
           id: 1,
           admin_fee_percentage: check.value,
+          usd_to_brl_rate: rateCheck.value,
           updated_at: new Date().toISOString(),
         };
       }
@@ -272,9 +291,10 @@ export const AdminPlatformProfitsSection: React.FC<AdminPlatformProfitsSectionPr
       if (savedSettings) {
         setSettings(savedSettings);
         setFeeInput(String(savedSettings.admin_fee_percentage));
+        setFxRateInput(Number(savedSettings.usd_to_brl_rate || DEFAULT_USD_TO_BRL_RATE).toFixed(2));
         setSectionErrors((prev) => ({ ...prev, settings: undefined }));
         setFeeFeedback(
-          `Taxa da plataforma atualizada para ${formatPercentageLabel(savedSettings.admin_fee_percentage)} com sucesso.`,
+          `Configurações salvas: taxa ${formatPercentageLabel(savedSettings.admin_fee_percentage)} · cotação base 1 US$ = R$ ${Number(savedSettings.usd_to_brl_rate || DEFAULT_USD_TO_BRL_RATE).toFixed(2).replace('.', ',')}.`,
         );
       }
     } finally {
@@ -373,7 +393,10 @@ export const AdminPlatformProfitsSection: React.FC<AdminPlatformProfitsSectionPr
                 · {formatPercentageLabel(100 - settings.admin_fee_percentage)} vai para o vencedor
               </span>
             </div>
-            <div className="mt-1.5 text-[11px] text-zinc-500">
+            <div className="mt-1.5 text-[11px] text-zinc-400">
+              Cotação global: <span className="font-mono font-bold text-white">1 US$ = R$ {Number(settings.usd_to_brl_rate || DEFAULT_USD_TO_BRL_RATE).toFixed(2).replace('.', ',')}</span> · Mín. global: <span className="font-mono text-emerald-300">R$ 2,00</span> / <span className="font-mono text-[#FACC15]">US$ 5.00</span>
+            </div>
+            <div className="mt-1 text-[11px] text-zinc-500">
               {settings.updated_at
                 ? `Última atualização: ${formatDateTimePt(settings.updated_at)}`
                 : 'Padrão inicial de 10% aplicado às partidas liquidadas.'}
@@ -389,31 +412,65 @@ export const AdminPlatformProfitsSection: React.FC<AdminPlatformProfitsSectionPr
                 htmlFor="admin-fee-percentage-input"
                 className="block text-xs font-bold tracking-wider text-zinc-300 uppercase"
               >
-                Alterar Porcentagem de Comissão (%)
+                Taxa de Comissão (%) e Cotação Base Global (1 US$ → R$)
               </label>
               <p className="mt-0.5 text-[11px] text-zinc-500">
-                Defina um valor entre 0% e 100% para atualizar diretamente em{' '}
+                Atualize a taxa (0% a 100%) e a cotação proporcional de matchmaking cross-region em{' '}
                 <span className="font-mono text-zinc-300">platform_settings</span>.
               </p>
             </div>
 
-            <div className="mt-3 flex flex-wrap items-center gap-2.5">
-              <div className="relative min-w-[150px] flex-1 sm:max-w-[220px]">
-                <input
-                  id="admin-fee-percentage-input"
-                  type="number"
-                  min={0}
-                  max={100}
-                  step="0.5"
-                  required
-                  value={feeInput}
-                  onChange={(e) => setFeeInput(e.target.value)}
-                  placeholder="10"
-                  className="font-mono-num min-h-[42px] w-full rounded-lg border border-zinc-800 bg-black pr-9 pl-3.5 text-base font-extrabold text-white placeholder-zinc-600 focus:border-[#FACC15] focus:outline-none"
-                />
-                <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 font-mono text-sm font-extrabold text-[#FACC15]">
-                  %
-                </span>
+            <div className="mt-3 flex flex-wrap items-end gap-2.5">
+              <div className="min-w-[130px] flex-1 sm:max-w-[175px]">
+                <label
+                  htmlFor="admin-fee-percentage-input"
+                  className="mb-1 block text-[10px] font-bold tracking-wider text-zinc-400 uppercase"
+                >
+                  Taxa ADM (%)
+                </label>
+                <div className="relative">
+                  <input
+                    id="admin-fee-percentage-input"
+                    type="number"
+                    min={0}
+                    max={100}
+                    step="0.5"
+                    required
+                    value={feeInput}
+                    onChange={(e) => setFeeInput(e.target.value)}
+                    placeholder="10"
+                    className="font-mono-num min-h-[42px] w-full rounded-lg border border-zinc-800 bg-black pr-9 pl-3.5 text-base font-extrabold text-white placeholder-zinc-600 focus:border-[#FACC15] focus:outline-none"
+                  />
+                  <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 font-mono text-sm font-extrabold text-[#FACC15]">
+                    %
+                  </span>
+                </div>
+              </div>
+
+              <div className="min-w-[150px] flex-1 sm:max-w-[195px]">
+                <label
+                  htmlFor="admin-fx-rate-input"
+                  className="mb-1 block text-[10px] font-bold tracking-wider text-zinc-400 uppercase"
+                >
+                  Cotação (1 US$ em R$)
+                </label>
+                <div className="relative">
+                  <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 font-mono text-xs font-extrabold text-emerald-400">
+                    R$
+                  </span>
+                  <input
+                    id="admin-fx-rate-input"
+                    type="number"
+                    min={1}
+                    max={50}
+                    step="0.05"
+                    required
+                    value={fxRateInput}
+                    onChange={(e) => setFxRateInput(e.target.value)}
+                    placeholder="5.50"
+                    className="font-mono-num min-h-[42px] w-full rounded-lg border border-zinc-800 bg-black pr-3 pl-9 text-base font-extrabold text-white placeholder-zinc-600 focus:border-[#FACC15] focus:outline-none"
+                  />
+                </div>
               </div>
 
               <button

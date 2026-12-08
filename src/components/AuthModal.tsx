@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Ban, CheckCircle2, Lock, LogIn, UserPlus, X } from 'lucide-react';
+import { Ban, Check, CheckCircle2, Globe, Lock, LogIn, UserPlus, X } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
-import { useI18n } from '../lib/i18n';
+import { LANGUAGE_OPTIONS, useI18n } from '../lib/i18n';
 import {
   fetchOrSyncSupabaseUserProfile,
   formatSupabaseAuthError,
@@ -9,7 +9,7 @@ import {
   isSupabaseConfigured,
   supabase,
 } from '../lib/supabase';
-import type { SupabaseAuthSession, User, UserBanInfo } from '../types';
+import type { LangCode, SupabaseAuthSession, User, UserBanInfo } from '../types';
 import { WHATSAPP_SUPPORT_URL, WhatsAppIcon } from './WhatsAppSupport';
 
 const CREST_IMG = '/src/assets/images/crest_reis_dama_1795994181132.jpg';
@@ -35,8 +35,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onClose,
   onSuccess,
 }) => {
-  const { isBrazil, formatMoney, currencyLabel } = useCurrency();
-  const { t } = useI18n();
+  const { currencySymbol, setLocaleCurrency } = useCurrency();
+  const { lang, countryCode, currentOption, setLanguage, t } = useI18n();
   const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -44,6 +44,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [globeOpen, setGlobeOpen] = useState(false);
 
   React.useEffect(() => {
     if (open) {
@@ -55,6 +56,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   if (!open) return null;
 
+  function handleSelectCountry(code: LangCode) {
+    const opt = LANGUAGE_OPTIONS.find((item) => item.code === code) || LANGUAGE_OPTIONS[0];
+    setLocaleCurrency(opt.countryCode, opt.defaultCurrency);
+    void setLanguage(opt.code, null);
+    setGlobeOpen(false);
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -63,36 +71,37 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     if (!isSupabaseConfigured) {
       setError(
         getSupabaseConfigError() ||
-          'Variáveis VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY não configuradas.',
+          'Supabase configuration variables are missing.',
       );
       return;
     }
 
     const normalizedEmail = email.trim().toLowerCase();
     const cleanName = name.trim();
-    const countryCode = isBrazil ? 'BR' : 'INTL';
+    const activeCountry = countryCode || currentOption.countryCode || 'BR';
+    const activeCurrency = currentOption.defaultCurrency;
 
     setLoading(true);
     try {
       if (mode === 'login') {
-        const { data, error } = await supabase.auth.signInWithPassword({
+        const { data, error: signInErr } = await supabase.auth.signInWithPassword({
           email: normalizedEmail,
           password,
         });
 
-        if (error) {
-          setError(formatSupabaseAuthError(error));
+        if (signInErr) {
+          setError(formatSupabaseAuthError(signInErr, lang));
           return;
         }
 
         if (!data.session?.access_token || !data.user) {
-          setError('Sessão não retornada pelo Supabase Auth. Tente novamente.');
+          setError(formatSupabaseAuthError(null, lang));
           return;
         }
 
         const mappedUser = await fetchOrSyncSupabaseUserProfile(data.user, {
           isRegister: false,
-          fallbackCountryCode: countryCode,
+          fallbackCountryCode: activeCountry,
         });
 
         onSuccess(data.session.access_token, mappedUser, {
@@ -104,33 +113,33 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
 
-      const { data, error } = await supabase.auth.signUp({
+      const { data, error: signUpErr } = await supabase.auth.signUp({
         email: normalizedEmail,
         password,
         options: {
           data: {
             nome: cleanName,
             name: cleanName,
-            country_code: countryCode,
+            country_code: activeCountry,
+            preferred_language: lang,
+            currency: activeCurrency,
             ...(inviteCode ? { invite_code: inviteCode } : {}),
           },
         },
       });
 
-      if (error) {
-        setError(formatSupabaseAuthError(error));
+      if (signUpErr) {
+        setError(formatSupabaseAuthError(signUpErr, lang));
         return;
       }
 
       if (!data.user) {
-        setError('Usuário não retornado pelo Supabase Auth.');
+        setError(formatSupabaseAuthError(null, lang));
         return;
       }
 
       if (!data.session?.access_token) {
-        setInfoMessage(
-          'Conta criada! Verifique seu e-mail para confirmar o cadastro e depois faça login.',
-        );
+        setInfoMessage(t('auth.confirmEmailNotice'));
         setMode('login');
         return;
       }
@@ -138,7 +147,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const mappedUser = await fetchOrSyncSupabaseUserProfile(data.user, {
         isRegister: true,
         fallbackName: cleanName,
-        fallbackCountryCode: countryCode,
+        fallbackCountryCode: activeCountry,
       });
 
       onSuccess(data.session.access_token, mappedUser, {
@@ -148,7 +157,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       });
       onClose();
     } catch (err) {
-      setError(formatSupabaseAuthError(err));
+      setError(formatSupabaseAuthError(err, lang));
     } finally {
       setLoading(false);
     }
@@ -159,7 +168,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setInfoMessage(null);
     const normalizedEmail = email.trim().toLowerCase();
     if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
-      setError('Digite seu e-mail acima para receber o link de redefinição de senha.');
+      setError(t('auth.resetEnterEmail'));
       return;
     }
     setLoading(true);
@@ -168,22 +177,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
       });
       if (resetErr) {
-        setError(formatSupabaseAuthError(resetErr));
+        setError(formatSupabaseAuthError(resetErr, lang));
         return;
       }
-      setInfoMessage(
-        'Se este e-mail estiver cadastrado, enviamos um link de redefinição de senha. Verifique sua caixa de entrada e spam.',
-      );
+      setInfoMessage(t('auth.resetSent', { email: normalizedEmail }));
     } catch (err) {
-      setError(formatSupabaseAuthError(err));
+      setError(formatSupabaseAuthError(err, lang));
     } finally {
       setLoading(false);
     }
   }
 
   const cardContent = (
-    <div className="w-full max-w-md rounded-2xl border border-zinc-800/90 bg-[#0D0D0F] p-6 shadow-2xl sm:p-7">
-      <div className="flex items-center justify-between border-b border-zinc-800 pb-4">
+    <div className="relative w-full max-w-md rounded-2xl border border-zinc-800/90 bg-[#0D0D0F] p-6 shadow-2xl sm:p-7">
+      <div className="flex items-center justify-between gap-2 border-b border-zinc-800 pb-4">
         <div className="flex items-center gap-3">
           {fullScreen && (
             <img
@@ -202,22 +209,68 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               {mode === 'login' ? t('auth.loginTitle') : t('auth.registerTitle')}
             </h2>
             <p className="mt-0.5 text-xs text-zinc-400">
-              {mode === 'login'
-                ? `Acesso restrito a jogadores autenticados (${currencyLabel})`
-                : `Crie sua conta para jogar · Apostas a partir de ${formatMoney(200)}`}
+              {mode === 'login' ? t('auth.loginSubtitle') : t('auth.registerSubtitle')}
             </p>
           </div>
         </div>
-        {!fullScreen && (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fechar"
-            className="flex h-10 w-10 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-white"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        )}
+
+        <div className="relative flex shrink-0 items-center gap-1.5">
+          {fullScreen && (
+            <button
+              type="button"
+              onClick={() => setGlobeOpen((v) => !v)}
+              aria-label={t('notif.selectCountryLang')}
+              title={`${currentOption.countryName} · ${currentOption.label} (${currencySymbol})`}
+              className="flex h-9 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-xs font-bold text-zinc-200 transition-colors hover:border-[#FACC15] hover:text-white"
+            >
+              <Globe className="h-3.5 w-3.5 text-[#FACC15]" />
+              <span>{currentOption.flag}</span>
+              <span className="font-mono text-[10px]">{currencySymbol}</span>
+            </button>
+          )}
+          {!fullScreen && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t('auth.close')}
+              className="flex h-10 w-10 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-white"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          )}
+
+          {fullScreen && globeOpen && (
+            <div className="absolute top-full right-0 z-30 mt-2 w-64 overflow-hidden rounded-xl border border-zinc-800 bg-[#0D0D0F] shadow-2xl">
+              <div className="border-b border-zinc-800 bg-zinc-950 px-3 py-2 text-[11px] font-bold text-zinc-300">
+                {t('settings.title')}
+              </div>
+              <div className="max-h-64 overflow-y-auto p-1">
+                {LANGUAGE_OPTIONS.map((opt) => {
+                  const active = opt.code === lang;
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      onClick={() => handleSelectCountry(opt.code)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-bold ${
+                        active ? 'bg-[#FACC15] text-black' : 'text-zinc-200 hover:bg-zinc-900'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span>{opt.flag}</span>
+                        <span className="truncate">{opt.countryName}</span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1 font-mono text-[10px]">
+                        <span>{opt.defaultCurrency === 'BRL' ? 'R$' : 'US$'}</span>
+                        {active && <Check className="h-3.5 w-3.5" />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {banNotice && (
@@ -228,7 +281,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <div className="font-bold text-red-300">{banNotice.message}</div>
               {banNotice.ban?.reason && (
                 <div className="mt-0.5 text-[11px] text-red-200/80">
-                  Motivo: {banNotice.ban.reason}
+                  {t('header.banReason')} {banNotice.ban.reason}
                 </div>
               )}
             </div>
@@ -237,7 +290,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <button
               type="button"
               onClick={onDismissBanNotice}
-              aria-label="Fechar aviso"
+              aria-label={t('header.closeNotice')}
               className="rounded p-0.5 text-red-300/80 hover:text-white"
             >
               <X className="h-3.5 w-3.5" />
@@ -257,7 +310,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             mode === 'login' ? 'bg-[#FACC15] text-black' : 'text-zinc-400 hover:text-white'
           }`}
         >
-          {t('auth.tabLogin')}
+          {t('auth.loginTab')}
         </button>
         <button
           type="button"
@@ -269,13 +322,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             mode === 'register' ? 'bg-[#FACC15] text-black' : 'text-zinc-400 hover:text-white'
           }`}
         >
-          {t('auth.tabRegister')}
+          {t('auth.registerTab')}
         </button>
       </div>
 
       {mode === 'register' && inviteCode && (
         <div className="mt-4 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-emerald-200">
-          {t('auth.inviteActive', { code: inviteCode })}
+          {t('auth.inviteBanner', { code: inviteCode })}
         </div>
       )}
 
@@ -293,7 +346,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               maxLength={40}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Ex: Gabriel Camisa 10"
+              placeholder={t('auth.namePlaceholder')}
               className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder-zinc-600 focus:border-[#FACC15] focus:outline-none"
             />
           </div>
@@ -310,7 +363,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="seu@email.com"
+            placeholder={t('auth.emailPlaceholder')}
             className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder-zinc-600 focus:border-[#FACC15] focus:outline-none"
           />
         </div>
@@ -327,7 +380,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 onClick={() => void handleResetPassword()}
                 className="text-[11px] font-semibold text-[#FACC15] hover:underline disabled:opacity-50"
               >
-                Esqueci minha senha
+                {t('auth.forgotPassword')}
               </button>
             )}
           </div>
@@ -339,7 +392,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="••••••"
+            placeholder={t('auth.passwordPlaceholder')}
             className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder-zinc-600 focus:border-[#FACC15] focus:outline-none"
           />
         </div>
@@ -365,10 +418,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           {mode === 'login' ? <LogIn className="h-4 w-4" /> : <UserPlus className="h-4 w-4" />}
           <span>
             {loading
-              ? 'Validando...'
+              ? t('auth.validating')
               : mode === 'login'
-                ? t('auth.submitLogin')
-                : t('auth.submitRegister')}
+                ? t('auth.loginBtn')
+                : t('auth.registerBtn')}
           </span>
         </button>
       </form>
@@ -377,7 +430,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         <div className="mt-5 flex items-center justify-between border-t border-zinc-800/80 pt-4 text-[11px] text-zinc-500">
           <span className="inline-flex items-center gap-1.5">
             <Lock className="h-3.5 w-3.5 text-[#FACC15]/80" />
-            <span>Sessão protegida</span>
+            <span>{t('auth.protectedSession')}</span>
           </span>
           <a
             href={WHATSAPP_SUPPORT_URL}
@@ -386,7 +439,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             className="inline-flex items-center gap-1.5 font-semibold text-emerald-400 hover:text-emerald-300"
           >
             <WhatsAppIcon className="h-3.5 w-3.5" />
-            <span>Suporte</span>
+            <span>{t('auth.supportLabel')}</span>
           </a>
         </div>
       )}

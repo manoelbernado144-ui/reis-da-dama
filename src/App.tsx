@@ -46,15 +46,20 @@ import { XadrezGame } from './components/XadrezGame';
 import { playPaymentApprovedSound } from './lib/audio';
 import { CurrencyProvider, useCurrency } from './lib/currency';
 import { signOutFirebase, subscribeUserFirestoreBalance } from './lib/firebase';
-import { I18nProvider, formatGameNameByLang, useI18n } from './lib/i18n';
+import { I18nProvider, formatGameNameByLang, getDateLocaleForLang, useI18n } from './lib/i18n';
 import { SocialProvider, useSocial } from './lib/socialContext';
+import {
+  formatBrlFromCents,
+  formatUsdFromCents,
+  getGlobalMinStakeCents,
+  getGlobalStakePresets,
+} from './lib/globalBetting';
 import {
   fetchOrSyncSupabaseUserProfile,
   isSupabaseConfigured,
   useSupabaseClient,
 } from './lib/supabase';
 import {
-  STAKE_OPTIONS_CENTS,
   type OnlineGameType,
   type PlayMode,
   type RoomInviteItem,
@@ -231,7 +236,7 @@ const AppShell: React.FC<AppShellProps> = ({
   refreshUser,
   balancePulse,
 }) => {
-  const { currency, currencyLabel, currencySymbol, formatMoney } = useCurrency();
+  const { currency, currencyLabel, currencySymbol, exchangeRate, formatMoney } = useCurrency();
   const { lang, t } = useI18n();
   const {
     notifications,
@@ -259,7 +264,11 @@ const AppShell: React.FC<AppShellProps> = ({
 
   const unifiedBalanceCents = user ? Math.max(0, user.balanceCents || 0) : 0;
   const displayBalance = formatMoney(unifiedBalanceCents);
-  const minStakeLabel = formatMoney(200);
+  const globalMinStakeInfo = getGlobalMinStakeCents(currency, exchangeRate);
+  const minStakeLabel =
+    globalMinStakeInfo.currency === 'USD'
+      ? formatUsdFromCents(globalMinStakeInfo.nativeMinCents)
+      : formatBrlFromCents(globalMinStakeInfo.nativeMinCents);
   const currencyNameShort =
     currency === 'USD'
       ? 'USD (US$)'
@@ -346,10 +355,10 @@ const AppShell: React.FC<AppShellProps> = ({
       key: 'damas_turcas',
       imgKey: 'm12',
       imgSrc: MODE_DAMAS_TURCAS_IMG,
-      badge: 'TÜRK DAMASI • MÍNIMO R$ 3,00 / $5.00 USD',
-      title: 'DAMAS TURCAS',
-      desc: 'Tabuleiro 8x8 monocromático em madeira e mármore, regras oficiais com Lei da Maioria, Dama voadora ortogonal e multiplayer global em tempo real.',
-      cta: 'Jogar Damas Turcas',
+      badge: t('games.damas_turcas.badge', { minStake: minStakeLabel }),
+      title: t('games.damas_turcas.title'),
+      desc: t('games.damas_turcas.desc'),
+      cta: t('games.damas_turcas.cta'),
     },
     {
       key: 'xadrez',
@@ -382,10 +391,10 @@ const AppShell: React.FC<AppShellProps> = ({
       key: 'f1',
       imgKey: 'm11',
       imgSrc: MODE_F1_GP_IMG,
-      badge: 'F1 3D OFICIAL • CIRCUITO URBANO NOTURNO',
-      title: 'FÓRMULA 1 GRAND PRIX',
-      desc: 'Ferrari F1 3D, pórtico de 5 luzes vermelhas, punição de queima de largada, Track Limits, DRS, Pit Lane, volante F1 com LEDs e TURBO/ERS.',
-      cta: 'Jogar Fórmula 1 Grand Prix',
+      badge: t('games.f1.badge', { minStake: minStakeLabel }),
+      title: t('games.f1.title'),
+      desc: t('games.f1.desc'),
+      cta: t('games.f1.cta'),
     },
     {
       key: 'downhill',
@@ -501,7 +510,7 @@ const AppShell: React.FC<AppShellProps> = ({
                   : ''
               }`}
             >
-              Perfil
+              {t('nav.profile')}
             </button>
             <button
               type="button"
@@ -548,7 +557,7 @@ const AppShell: React.FC<AppShellProps> = ({
                       ? 'scale-105 border-emerald-400 bg-emerald-500/25 text-emerald-300 shadow-[0_0_20px_rgba(16,185,129,0.55)]'
                       : 'border-[#FACC15]/50 bg-[#FACC15]/10 text-[#FACC15] hover:bg-[#FACC15]/20'
                   }`}
-                  title={`Saldo (${currencyLabel}) — Recarga & Saque`}
+                  title={t('header.walletAria', { currency: currencyLabel })}
                 >
                   <Wallet className="h-3.5 w-3.5 shrink-0" />
                   <span
@@ -556,7 +565,7 @@ const AppShell: React.FC<AppShellProps> = ({
                       balancePulse ? 'text-emerald-200' : 'text-[#FACC15]/85'
                     }`}
                   >
-                    SALDO
+                    {t('header.balanceLabel')}
                   </span>
                   <span className="font-mono-num text-white">{displayBalance}</span>
                 </button>
@@ -564,8 +573,8 @@ const AppShell: React.FC<AppShellProps> = ({
                 <button
                   type="button"
                   onClick={() => navigateTab('perfil')}
-                  aria-label="Meu Perfil"
-                  title={`Perfil — ${user.name}`}
+                  aria-label={t('nav.profile')}
+                  title={`${t('nav.profile')} — ${user.name}`}
                   className={`flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border px-1.5 py-1 transition-colors sm:min-h-[40px] ${
                     !isAdminRoute && activeTab === 'perfil'
                       ? 'border-[#FACC15] bg-[#FACC15]/15'
@@ -622,15 +631,19 @@ const AppShell: React.FC<AppShellProps> = ({
                 <div className="font-extrabold text-red-200 uppercase">{banNotice.message}</div>
                 {banNotice.ban?.reason && (
                   <div className="mt-0.5 text-xs text-red-200/90">
-                    Motivo: {banNotice.ban.reason}
+                    {t('header.banReason')} {banNotice.ban.reason}
                   </div>
                 )}
                 {banNotice.ban && (
                   <div className="mt-0.5 text-xs text-red-300/80">
                     {banNotice.ban.duration === 'permanent'
-                      ? 'Suspensão permanente.'
+                      ? t('header.banPermanent')
                       : banNotice.ban.bannedUntil
-                        ? `Suspensão válida até ${new Date(banNotice.ban.bannedUntil).toLocaleString('pt-BR')}.`
+                        ? t('header.banUntil', {
+                            date: new Date(banNotice.ban.bannedUntil).toLocaleString(
+                              getDateLocaleForLang(lang),
+                            ),
+                          })
                         : ''}
                   </div>
                 )}
@@ -639,7 +652,7 @@ const AppShell: React.FC<AppShellProps> = ({
             <button
               type="button"
               onClick={() => setBanNotice(null)}
-              aria-label="Fechar aviso"
+              aria-label={t('header.closeNotice')}
               className="rounded-lg p-1 text-red-300 hover:bg-red-900/60 hover:text-white"
             >
               <X className="h-4 w-4" />
@@ -712,13 +725,13 @@ const AppShell: React.FC<AppShellProps> = ({
                       >
                         <div className="min-w-0">
                           <div className="text-xs font-extrabold tracking-widest text-[#FACC15] uppercase">
-                            SALDO ({currency})
+                            {t('header.balanceLabel')} ({currency})
                           </div>
                           <div className="font-mono-num mt-1 text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
                             {displayBalance}
                           </div>
                           <div className="mt-1 text-[11px] font-semibold text-zinc-400">
-                            Recarga &amp; Saque · Saldo em {currencySymbol}
+                            {t('header.walletAria', { currency: currencySymbol })}
                           </div>
                         </div>
                         <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#FACC15]/40 bg-[#FACC15]/15 text-[#FACC15]">
@@ -745,7 +758,9 @@ const AppShell: React.FC<AppShellProps> = ({
                 </h2>
                 <p className="mt-1 text-sm text-zinc-400">
                   {t('games.sectionSubtitle', {
-                    stakes: STAKE_OPTIONS_CENTS.map((c) => formatMoney(c)).join(', '),
+                    stakes: getGlobalStakePresets(currency, exchangeRate)
+                      .map((p) => p.primaryLabel)
+                      .join(', '),
                   })}
                 </p>
               </div>
@@ -812,7 +827,7 @@ const AppShell: React.FC<AppShellProps> = ({
                 <div>
                   <h3 className="font-display text-xl font-bold text-white uppercase">
                     {t('wallet.stripWithdrawTitle', {
-                      min: formatMoney(1000),
+                      min: currency === 'USD' ? formatUsdFromCents(1000) : formatMoney(1000),
                       max: formatMoney(500000),
                     })}
                   </h3>
@@ -1222,7 +1237,7 @@ const AppShell: React.FC<AppShellProps> = ({
       {/* Bottom Navigation Menu (hidden during active 3D races) */}
       {!isRacingFullscreen && (
         <nav
-          aria-label="Menu inferior"
+          aria-label={t('nav.bottomMenuAria')}
           className="fixed right-0 bottom-0 left-0 z-40 h-14 border-t border-zinc-800 bg-[#08080A]/95"
         >
           <div className="mx-auto grid h-full max-w-2xl grid-cols-6">
@@ -1304,7 +1319,7 @@ const AppShell: React.FC<AppShellProps> = ({
               }`}
             >
               <UserIcon className="h-5 w-5" />
-              <span>Perfil</span>
+              <span>{t('nav.profile')}</span>
             </button>
           </div>
         </nav>
@@ -1325,7 +1340,7 @@ const AppShell: React.FC<AppShellProps> = ({
 
 function AppContent() {
   const { syncFromUser, formatMoney } = useCurrency();
-  const { syncLanguageFromUser } = useI18n();
+  const { syncLanguageFromUser, t } = useI18n();
 
   const [activeTab, setActiveTab] = useState<TabId>(getInitialTabFromPath);
   const [playMode, setPlayMode] = useState<PlayMode>('hub');
@@ -1958,7 +1973,7 @@ function AppContent() {
         <div className="mt-4 font-display text-xl font-bold tracking-wider text-[#FACC15] uppercase">
           REIS DA DAMA
         </div>
-        <p className="mt-1.5 text-xs text-zinc-400">Validando sua sessão...</p>
+        <p className="mt-1.5 text-xs text-zinc-400">{t('header.validatingSession')}</p>
       </div>
     );
   }
@@ -2008,7 +2023,7 @@ function AppContent() {
           triggerPaymentApprovedFeedback({
             dedupeKey: meta.transactionId ? `pay_${meta.transactionId}` : undefined,
             amountCents: meta.amountCents,
-            message: 'Pagamento Aprovado! Saldo carregado.',
+            message: t('header.paymentApproved'),
           });
         }
       }}
@@ -2091,7 +2106,7 @@ function AppContent() {
           syncFromUser(updated);
           triggerPaymentApprovedFeedback({
             amountCents: deltaCents,
-            message: message || 'Pagamento Aprovado! Saldo carregado.',
+            message: message || t('header.paymentApproved'),
           });
         }}
       />
@@ -2109,7 +2124,7 @@ function AppContent() {
               <div>{pixSuccessToast.message}</div>
               {typeof pixSuccessToast.amountCents === 'number' && pixSuccessToast.amountCents > 0 && (
                 <div className="font-mono-num mt-0.5 text-xs font-bold text-emerald-300">
-                  +{formatMoney(pixSuccessToast.amountCents)} creditado na carteira
+                  {t('header.creditedToWallet', { amount: formatMoney(pixSuccessToast.amountCents) })}
                 </div>
               )}
             </div>
@@ -2117,7 +2132,7 @@ function AppContent() {
           <button
             type="button"
             onClick={() => setPixSuccessToast(null)}
-            aria-label="Fechar aviso"
+            aria-label={t('header.closeNotice')}
             className="rounded p-1 text-emerald-300/80 hover:text-white"
           >
             <X className="h-4 w-4" />
