@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import {
   ArrowLeft,
+  Camera,
   Check,
   CheckCircle2,
   Coins,
@@ -54,7 +55,13 @@ import {
   type F1Room,
   type F1RoomPlayer,
 } from '../lib/f1Multiplayer';
-import { F1_MAX_PLAYERS, F1_TEAMS, getF1TeamById } from '../lib/f1Teams';
+import {
+  F1_CAR_COUNT_OPTIONS,
+  F1_MAX_PLAYERS,
+  clampF1CarCount,
+  getActiveF1Teams,
+  getF1TeamById,
+} from '../lib/f1Teams';
 import { parseMoneyInputToCents } from '../lib/format';
 import {
   RacingEngine,
@@ -62,6 +69,7 @@ import {
   getCircuitMinimapData,
   type F1CarMovePacket,
   type F1GridCarConfig,
+  type RaceCameraMode,
   type RaceControlsInput,
   type RaceHudSnapshot,
   type RaceRacerSnapshot,
@@ -165,6 +173,8 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   const [openRooms, setOpenRooms] = useState<F1Room[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(true);
   const [newRoomName, setNewRoomName] = useState('');
+  const [selectedCarCount, setSelectedCarCount] = useState<number>(8);
+  const [selectedTeamId, setSelectedTeamId] = useState<string>('red');
   const [createCurrency, setCreateCurrency] = useState<F1BetCurrency>(accountCurrency);
   const [createBetInput, setCreateBetInput] = useState<string>(
     accountCurrency === 'USD' ? '5.00' : '2,00',
@@ -183,16 +193,21 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   const [winnerFinishMs, setWinnerFinishMs] = useState<number | null>(null);
   const [payoutCreditedMsg, setPayoutCreditedMsg] = useState<string | null>(null);
 
-  // Solo training fallback state
+  // Solo AI training state (1 player + N-1 AI cars)
   const [soloActive, setSoloActive] = useState(false);
   const [soloFinishMs, setSoloFinishMs] = useState<number | null>(null);
   const [soloRunId, setSoloRunId] = useState(0);
+  const [soloGridConfig, setSoloGridConfig] = useState<F1GridCarConfig[] | null>(null);
+  const [soloPodiumStandings, setSoloPodiumStandings] = useState<PodiumEntry[] | null>(null);
 
   // 3D race HUD & controls state
   const [hud, setHud] = useState<RaceHudSnapshot>(INITIAL_HUD);
   const [f1StartLights, setF1StartLights] = useState(0);
   const [f1LightsOverlay, setF1LightsOverlay] = useState<'hidden' | 'red' | 'go'>('hidden');
   const [muted, setMuted] = useState(false);
+  const [cameraMode, setCameraMode] = useState<RaceCameraMode>('chase');
+  const cameraModeRef = useRef<RaceCameraMode>('chase');
+  cameraModeRef.current = cameraMode;
   const [touchState, setTouchState] = useState<RaceControlsInput>({
     accelerate: false,
     brake: false,
@@ -215,6 +230,8 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   roomPlayersRef.current = roomPlayers;
   const raceGridPlayersRef = useRef<F1RoomPlayer[] | null>(null);
   raceGridPlayersRef.current = raceGridPlayers;
+  const soloGridConfigRef = useRef<F1GridCarConfig[] | null>(null);
+  soloGridConfigRef.current = soloGridConfig;
   const latestRacersRef = useRef<RaceRacerSnapshot[]>([]);
   const userRef = useRef<User | null>(user);
   userRef.current = user;
@@ -222,6 +239,20 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   onBalanceChangedRef.current = onBalanceChanged;
   const onRefreshUserRef = useRef(onRefreshUser);
   onRefreshUserRef.current = onRefreshUser;
+
+  const activeLobbyTeams = useMemo(
+    () => getActiveF1Teams(selectedCarCount),
+    [selectedCarCount],
+  );
+
+  const handleSelectCarCount = useCallback((nextCount: number) => {
+    const clamped = clampF1CarCount(nextCount);
+    setSelectedCarCount(clamped);
+    const nextTeams = getActiveF1Teams(clamped);
+    setSelectedTeamId((prev) =>
+      nextTeams.some((team) => team.id === prev) ? prev : nextTeams[0].id,
+    );
+  }, []);
 
   const isRacingView = Boolean(
     soloActive || (activeRoom && (activeRoom.status === 'racing' || activeRoom.status === 'finished')),
@@ -256,8 +287,14 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   );
 
   const createFullGridPrizePreview = useMemo(
-    () => computeF1PrizeBreakdown(parsedCreateAmount, createCurrency, F1_MAX_PLAYERS, liveBrlPerUsd),
-    [parsedCreateAmount, createCurrency, liveBrlPerUsd],
+    () =>
+      computeF1PrizeBreakdown(
+        parsedCreateAmount,
+        createCurrency,
+        selectedCarCount,
+        liveBrlPerUsd,
+      ),
+    [parsedCreateAmount, createCurrency, selectedCarCount, liveBrlPerUsd],
   );
 
   const myBalanceBrl = useMemo(
@@ -580,9 +617,12 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
       ? raceGridPlayersRef.current || roomPlayersRef.current
       : null;
 
-    const multiplayerGrid: F1GridCarConfig[] | null =
-      playersForGrid && playersForGrid.length > 0 && userRef.current
-        ? playersForGrid.slice(0, F1_MAX_PLAYERS).map((p, idx) => {
+    const maxRoomSlots = clampF1CarCount(activeRoomRef.current?.max_players || F1_MAX_PLAYERS);
+
+    const multiplayerGrid: F1GridCarConfig[] | null = soloActive
+      ? soloGridConfigRef.current
+      : playersForGrid && playersForGrid.length > 0 && userRef.current
+        ? playersForGrid.slice(0, maxRoomSlots).map((p, idx) => {
             const team = getF1TeamById(p.color);
             return {
               userId: p.user_id,
@@ -626,7 +666,35 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
           const currRoom = activeRoomRef.current;
           const currUser = userRef.current;
           if (soloActive || !currRoom || !currUser) {
+            const soloGrid = soloGridConfigRef.current || [];
+            const latestMap = new Map<string, RaceRacerSnapshot>();
+            for (const r of latestRacersRef.current) {
+              latestMap.set(r.userId, r);
+            }
+            const soloEntries: PodiumEntry[] = soloGrid.map((cfg) => {
+              const snap = latestMap.get(cfg.userId);
+              const team = getF1TeamById(cfg.hexColor);
+              return {
+                userId: cfg.userId,
+                username: cfg.username,
+                colorId: team.id,
+                hexColor: cfg.hexColor,
+                teamName: team.name,
+                progress: cfg.isLocal ? TOTAL_LAPS : snap?.progress ?? 0,
+                finishTimeMs: cfg.isLocal ? finishTimeMs : null,
+                isWinner: false,
+              };
+            });
+            soloEntries.sort((a, b) => {
+              if (Math.abs(b.progress - a.progress) > 0.001) return b.progress - a.progress;
+              return a.userId === 'solo-local' ? -1 : 1;
+            });
+            if (soloEntries.length > 0) {
+              soloEntries[0].isWinner = true;
+            }
+            setSoloPodiumStandings(soloEntries);
             setSoloFinishMs(finishTimeMs);
+            engineRef.current?.stopRace();
             return;
           }
           if (currRoom.status !== 'racing' || finishClaimedRef.current) return;
@@ -711,6 +779,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
     });
 
     engine.setMuted(muted);
+    engine.setCameraMode(cameraModeRef.current);
     engineRef.current = engine;
 
     return () => {
@@ -722,6 +791,16 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   useEffect(() => {
     engineRef.current?.setMuted(muted);
   }, [muted]);
+
+  useEffect(() => {
+    engineRef.current?.setCameraMode(cameraMode);
+  }, [cameraMode]);
+
+  const cycleCameraMode = useCallback(() => {
+    setCameraMode((prev) =>
+      prev === 'chase' ? 'topdown' : prev === 'topdown' ? 'tvpod' : 'chase',
+    );
+  }, []);
 
   useEffect(() => {
     if (!isRacingView) return;
@@ -823,6 +902,9 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
         e.preventDefault();
         engineRef.current?.setControls({ nitro: pressed });
         setTouchState((prev) => (prev.nitro === pressed ? prev : { ...prev, nitro: pressed }));
+      } else if (code === 'KeyC' && pressed && !e.repeat) {
+        e.preventDefault();
+        cycleCameraMode();
       }
     };
 
@@ -848,7 +930,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [isRacingView]);
+  }, [isRacingView, cycleCameraMode]);
 
   const setTouchControl = useCallback((key: keyof RaceControlsInput, active: boolean) => {
     engineRef.current?.setControls({ [key]: active });
@@ -930,6 +1012,8 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
       roomName: newRoomName,
       userId: user.id,
       username: user.name || 'Piloto F1',
+      maxPlayers: selectedCarCount,
+      preferredColor: selectedTeamId,
       betAmount: parsedCreateAmount,
       betCurrency: createCurrency,
       exchangeRate: liveBrlPerUsd,
@@ -986,8 +1070,9 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
         void refreshOpenRooms(true);
         return;
       }
-      if (preCheck.players.length >= (targetRoom.max_players || F1_MAX_PLAYERS)) {
-        setError(`Sala lotada (${targetRoom.max_players || F1_MAX_PLAYERS}/${F1_MAX_PLAYERS} pilotos).`);
+      const roomMaxPlayers = clampF1CarCount(targetRoom.max_players || F1_MAX_PLAYERS);
+      if (preCheck.players.length >= roomMaxPlayers) {
+        setError(`Sala lotada (${roomMaxPlayers}/${roomMaxPlayers} pilotos).`);
         void refreshOpenRooms(true);
         return;
       }
@@ -1158,6 +1243,8 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
     setPayoutCreditedMsg(null);
     setSoloActive(false);
     setSoloFinishMs(null);
+    setSoloGridConfig(null);
+    setSoloPodiumStandings(null);
     autoStartTriggeredRef.current = null;
     finishClaimedRef.current = false;
 
@@ -1186,6 +1273,36 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   }
 
   function handleStartSolo() {
+    const activeTeams = getActiveF1Teams(selectedCarCount);
+    const chosenTeam =
+      activeTeams.find((team) => team.id === selectedTeamId) || activeTeams[0];
+    const aiTeams = activeTeams.filter((team) => team.id !== chosenTeam.id);
+
+    const grid: F1GridCarConfig[] = [
+      {
+        userId: 'solo-local',
+        username: user?.name || 'Você',
+        gridIndex: 0,
+        primaryColor: chosenTeam.primaryColor,
+        accentColor: chosenTeam.accentColor,
+        underglowColor: chosenTeam.underglowColor,
+        hexColor: chosenTeam.hex,
+        isLocal: true,
+        isAi: false,
+      },
+      ...aiTeams.map((team, idx) => ({
+        userId: `solo-ai-${team.id}-${idx + 1}`,
+        username: `IA · ${team.shortCode}`,
+        gridIndex: idx + 1,
+        primaryColor: team.primaryColor,
+        accentColor: team.accentColor,
+        underglowColor: team.underglowColor,
+        hexColor: team.hex,
+        isLocal: false,
+        isAi: true,
+      })),
+    ];
+
     setError(null);
     setShowWalletCta(false);
     setActiveRoom(null);
@@ -1195,6 +1312,9 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
     setPodiumPrize(null);
     setPayoutCreditedMsg(null);
     setSoloFinishMs(null);
+    setSoloPodiumStandings(null);
+    soloGridConfigRef.current = grid;
+    setSoloGridConfig(grid);
     setSoloActive(true);
     setSoloRunId((id) => id + 1);
   }
@@ -1204,14 +1324,18 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   // ============================================================================
   if (isRacingView) {
     const isFinished = Boolean(activeRoom?.status === 'finished' || soloFinishMs !== null);
-    const totalRacers = soloActive
-      ? 2
-      : Math.max(1, hud.totalRacers || raceGridPlayers?.length || roomPlayers.length || 1);
+    const totalRacers = Math.max(
+      1,
+      hud.totalRacers ||
+        (soloActive
+          ? soloGridConfig?.length || selectedCarCount
+          : raceGridPlayers?.length || roomPlayers.length || 1),
+    );
     const myPct = Math.min(100, Math.max(0, (hud.totalProgress / TOTAL_LAPS) * 100));
     const oppPct = Math.min(100, Math.max(0, (hud.opponentProgress / TOTAL_LAPS) * 100));
     const racers = hud.racers || [];
     const leaderName =
-      !soloActive && racers.length > 0
+      racers.length > 0
         ? racers[0].username
         : soloActive
           ? 'Rival IA (Treino)'
@@ -1262,21 +1386,28 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
             stroke="#0f172a"
             strokeWidth="1"
           />
-          {!soloActive && racers.length > 0 ? (
-            racers.map((r) => {
-              const pt = minimap.project(r.x, r.z);
-              return (
-                <circle
-                  key={r.userId}
-                  cx={pt.x}
-                  cy={pt.y}
-                  r={r.isLocal ? '4.8' : '3.8'}
-                  fill={r.hexColor}
-                  stroke={r.isLocal ? '#FACC15' : '#ffffff'}
-                  strokeWidth={r.isLocal ? '1.8' : '1.1'}
-                />
-              );
-            })
+          {racers.length > 0 ? (
+            [...racers]
+              .sort((a, b) => Number(a.isLocal) - Number(b.isLocal))
+              .map((r) => {
+                const pt = minimap.project(r.x, r.z);
+                const rotDeg = -((r.heading || 0) * 180) / Math.PI;
+                const scale = r.isLocal ? 1.15 : 0.92;
+                return (
+                  <g
+                    key={r.userId}
+                    transform={`translate(${pt.x}, ${pt.y}) rotate(${rotDeg.toFixed(1)}) scale(${scale})`}
+                  >
+                    <polygon
+                      points="0,5.2 -3.3,-3.8 0,-1.8 3.3,-3.8"
+                      fill={r.hexColor}
+                      stroke={r.isLocal ? '#FACC15' : '#ffffff'}
+                      strokeWidth={r.isLocal ? '1.35' : '0.95'}
+                      strokeLinejoin="round"
+                    />
+                  </g>
+                );
+              })
           ) : (
             <>
               <circle
@@ -1304,19 +1435,19 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
       </>
     );
 
-    const resolvedStandings =
-      podiumStandings ||
-      (activeRoom?.status === 'finished'
-        ? buildStandingsFromLatest(activeRoom.winner_id, winnerFinishMs)
-        : []);
+    const resolvedStandings = soloActive
+      ? soloPodiumStandings || []
+      : podiumStandings ||
+        (activeRoom?.status === 'finished'
+          ? buildStandingsFromLatest(activeRoom.winner_id, winnerFinishMs)
+          : []);
     const resolvedPrize = podiumPrize || liveRacePrize;
     const firstPlace = resolvedStandings[0] || null;
     const secondPlace = resolvedStandings[1] || null;
     const thirdPlace = resolvedStandings[2] || null;
-    const iWon = Boolean(
-      (activeRoom?.winner_id && user?.id && activeRoom.winner_id === user.id) ||
-        (soloActive && soloFinishMs !== null),
-    );
+    const iWon = soloActive
+      ? Boolean(firstPlace && firstPlace.userId === 'solo-local')
+      : Boolean(activeRoom?.winner_id && user?.id && activeRoom.winner_id === user.id);
 
     return (
       <div
@@ -1338,7 +1469,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
           totalRacers={totalRacers}
           stageLabel={`Volta ${hud.lap}/${TOTAL_LAPS}`}
           prizeDisplay={raceHudPrizeDisplay}
-          multiplierDisplay={soloActive ? 'SOLO' : `${totalRacers}P GP`}
+          multiplierDisplay={soloActive ? `${totalRacers}P IA` : `${totalRacers}x · ${totalRacers}P`}
           isRealMatch={!soloActive}
           myName={user?.name || 'Você'}
           oppName={leaderName}
@@ -1363,12 +1494,12 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
           trackLimitsCount={hud.trackLimitsCount}
         />
 
-        {/* LIVE 8-CAR F1 BROADCAST TIMING TOWER (LEFT) */}
-        {!soloActive && racers.length > 0 && !isFinished && (
+        {/* LIVE DYNAMIC F1 BROADCAST TIMING TOWER (2..8 CARS, BETTING & SOLO AI) */}
+        {racers.length > 0 && !isFinished && (
           <div className="pointer-events-none absolute top-32 left-2.5 z-10 hidden w-48 rounded-xl border border-white/15 bg-[#090B12]/90 p-2 shadow-xl md:block">
             <div className="mb-1.5 flex items-center justify-between border-b border-white/10 pb-1">
               <span className="font-mono text-[10px] font-black tracking-widest text-red-400 uppercase">
-                F1 LIVE · {racers.length}/8
+                F1 LIVE · {racers.length}/{totalRacers}
               </span>
               <span className="font-mono text-[9px] font-bold text-slate-400">
                 V {hud.lap}/{TOTAL_LAPS}
@@ -1399,6 +1530,28 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
               ))}
             </div>
           </div>
+        )}
+
+        {/* CAMERA VIEW SWITCHER (CHASE / TOP-DOWN / TV POD) — SOLID SURFACE OVER WEBGL */}
+        {!isFinished && (
+          <button
+            type="button"
+            onClick={cycleCameraMode}
+            title="Alternar Câmera (Tecla C)"
+            className="absolute top-32 right-2.5 z-20 inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-[#090B12]/95 px-2.5 py-1.5 font-mono text-[10px] font-black tracking-wider text-white uppercase shadow-lg transition hover:border-[#FACC15]/70 hover:text-[#FACC15] active:scale-95"
+          >
+            <Camera className="h-3.5 w-3.5 text-[#FACC15]" />
+            <span>
+              {cameraMode === 'chase'
+                ? 'CÂM: CHASE'
+                : cameraMode === 'topdown'
+                  ? 'CÂM: TOP-DOWN'
+                  : 'CÂM: TV POD'}
+            </span>
+            <span className="hidden rounded bg-white/10 px-1 py-0.5 text-[9px] text-slate-300 sm:inline">
+              C
+            </span>
+          </button>
         )}
 
         {/* FIA RACE STEWARDS ALERTS */}
@@ -1497,14 +1650,17 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
               </div>
               <h2 className="mt-1 font-display text-2xl font-black text-white uppercase sm:text-3xl">
                 {soloActive
-                  ? 'TREINO F1 CONCLUÍDO!'
+                  ? iWon
+                    ? `VITÓRIA NO TREINO IA (${totalRacers} CARROS)!`
+                    : `${firstPlace?.username || 'IA'} VENCEU O TREINO IA!`
                   : iWon
                     ? 'VOCÊ VENCEU O GRANDE PRÊMIO!'
                     : `${firstPlace?.username || 'Piloto'} VENCEU A CORRIDA!`}
               </h2>
               {soloActive && soloFinishMs !== null && (
                 <p className="mt-1 font-mono text-sm text-zinc-300">
-                  Tempo total ({TOTAL_LAPS} voltas): {formatRaceTime(soloFinishMs)}
+                  Tempo total ({TOTAL_LAPS} voltas · {totalRacers} carros):{' '}
+                  {formatRaceTime(soloFinishMs)}
                 </p>
               )}
 
@@ -1512,7 +1668,8 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
               {!soloActive && resolvedPrize && (
                 <div className="mt-4 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3">
                   <div className="text-[10px] font-black tracking-wider text-emerald-300 uppercase">
-                    PRÊMIO TOTAL DO CAMPEÃO (1º LUGAR · {resolvedPrize.playerCount} PILOTOS)
+                    PRÊMIO TOTAL DO CAMPEÃO (1º LUGAR · {resolvedPrize.playerCount} PILOTOS ·{' '}
+                    {resolvedPrize.playerCount}x)
                   </div>
                   <div className="mt-1 font-mono text-lg font-black text-white sm:text-xl">
                     {formatF1Brl(resolvedPrize.winnerPrizeBrl)}{' '}
@@ -1533,8 +1690,8 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                 </div>
               )}
 
-              {/* 3-Step Visual Podium for Multiplayer */}
-              {!soloActive && resolvedStandings.length > 0 && (
+              {/* 3-Step Visual Podium (Multiplayer & Solo AI 2..8 cars) */}
+              {resolvedStandings.length > 0 && (
                 <>
                   <div className="mt-6 grid grid-cols-3 items-end gap-2 sm:gap-4">
                     {/* 2nd Place */}
@@ -1699,16 +1856,17 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
     const me = roomPlayers.find((p) => p.user_id === user?.id) || null;
     const myColorId = me ? getF1TeamById(me.color).id : null;
     const readyCount = roomPlayers.filter((p) => p.is_ready).length;
-    const maxPlayers = activeRoom.max_players || F1_MAX_PLAYERS;
+    const maxPlayers = clampF1CarCount(activeRoom.max_players || F1_MAX_PLAYERS);
+    const roomActiveTeams = getActiveF1Teams(maxPlayers);
     const roomDualEntry = formatF1DualCurrency(
       activeRoom.bet_amount,
       activeRoom.bet_currency,
       activeRoom.exchange_rate,
     );
-    const livePot = computeF1PrizeBreakdown(
+    const fullGridPot = computeF1PrizeBreakdown(
       activeRoom.bet_amount,
       activeRoom.bet_currency,
-      Math.max(2, roomPlayers.length),
+      maxPlayers,
       activeRoom.exchange_rate,
     );
 
@@ -1730,15 +1888,16 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                   {activeRoom.name}
                 </h1>
                 <span className="rounded-md border border-[#FACC15]/40 bg-[#FACC15]/15 px-2 py-0.5 font-mono text-xs font-black text-[#FACC15]">
-                  {roomPlayers.length}/{maxPlayers} PILOTOS
+                  {roomPlayers.length}/{maxPlayers} CARROS · {maxPlayers}x
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-zinc-400">
                 Entrada Global:{' '}
                 <strong className="font-mono text-white">{roomDualEntry.combined}</strong> · Prêmio
-                1º Lugar ({Math.max(2, roomPlayers.length)}P):{' '}
+                1º Lugar ({maxPlayers}P · {maxPlayers}x):{' '}
                 <strong className="font-mono text-emerald-400">
-                  {formatF1Brl(livePot.winnerPrizeBrl)} / {formatF1Usd(livePot.winnerPrizeUsd)}
+                  {formatF1Brl(fullGridPot.winnerPrizeBrl)} /{' '}
+                  {formatF1Usd(fullGridPot.winnerPrizeUsd)}
                 </strong>
               </p>
             </div>
@@ -1766,17 +1925,17 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
         )}
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* Left: 8-Team Color Picker */}
+          {/* Left: Active Cars / Team Picker (exact maxPlayers cars) */}
           <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5 lg:col-span-7">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-sm font-black tracking-wider text-white uppercase">
-                1. Escolha sua Equipe / Cor (8 Equipes)
+                1. Escolha seu Carro / Equipe ({maxPlayers} Carros Ativos)
               </h2>
               <span className="text-xs text-zinc-400">Cores exclusivas por sala</span>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {F1_TEAMS.map((team) => {
+              {roomActiveTeams.map((team) => {
                 const owner = roomPlayers.find((p) => getF1TeamById(p.color).id === team.id);
                 const isMine = myColorId === team.id;
                 const isTakenByOther = Boolean(owner && owner.user_id !== user?.id);
@@ -1936,7 +2095,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
           <div>
             <h1 className="font-display text-2xl font-black tracking-wide text-white uppercase sm:text-3xl">
               {t('games.f1.title').replace(/^\d+\.\s*/, '')}{' '}
-              <span className="text-[#FACC15]">8P</span>
+              <span className="text-[#FACC15]">{selectedCarCount}P</span>
             </h1>
             <p className="text-xs text-zinc-400">{t('games.f1.desc')}</p>
           </div>
@@ -1959,8 +2118,99 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-red-500/50 bg-red-600/20 px-4 py-2 text-xs font-black text-red-200 uppercase transition-colors hover:bg-red-600/30"
           >
             <Play className="h-4 w-4" />
-            <span>SOLO AI</span>
+            <span>Treino IA ({selectedCarCount} Carros)</span>
           </button>
+        </div>
+      </div>
+
+      {/* Dynamic Car Count Selector (2..8 cars) — applies to BOTH Betting Mode and Solo AI Training */}
+      <div className="mb-6 rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-black tracking-wider text-white uppercase">
+              Quantidade de Carros no Grid (Modo Aposta &amp; Treino IA)
+            </h2>
+            <p className="mt-0.5 text-xs text-zinc-400">
+              Escolha entre 2 e 8 carros. A pista ajusta o grid automaticamente, o multiplicador acompanha o número de carros ({selectedCarCount}x) e no treino você corre contra {selectedCarCount - 1} {selectedCarCount - 1 === 1 ? 'IA' : 'IAs'}.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="rounded-lg border border-[#FACC15]/40 bg-[#FACC15]/15 px-3 py-1 font-mono text-xs font-black text-[#FACC15]">
+              {selectedCarCount} CARROS · {selectedCarCount}x
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-3.5 grid grid-cols-7 gap-2">
+          {F1_CAR_COUNT_OPTIONS.map((count) => {
+            const active = selectedCarCount === count;
+            return (
+              <button
+                key={count}
+                type="button"
+                onClick={() => handleSelectCarCount(count)}
+                className={`flex min-h-[48px] flex-col items-center justify-center rounded-xl border px-2 py-1.5 font-mono transition-all ${
+                  active
+                    ? 'border-[#FACC15] bg-[#FACC15] text-black shadow-[0_0_20px_rgba(250,204,21,0.28)]'
+                    : 'border-zinc-800 bg-zinc-950 text-zinc-200 hover:border-zinc-600 hover:text-white'
+                }`}
+              >
+                <span className="text-base font-black leading-none">{count}</span>
+                <span
+                  className={`mt-1 text-[10px] font-black leading-none ${
+                    active ? 'text-black/80' : 'text-[#FACC15]'
+                  }`}
+                >
+                  {count}x
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Active Cars Selector (displays ONLY the active cars for the selected grid size) */}
+        <div className="mt-4 border-t border-zinc-800/80 pt-3.5">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-zinc-300 uppercase">
+              Carros Ativos nesta Corrida ({activeLobbyTeams.length} de {selectedCarCount}) — Clique para escolher seu carro
+            </span>
+            <span className="font-mono text-[11px] text-zinc-400">
+              Treino IA: 1 Jogador + {selectedCarCount - 1} IA
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {activeLobbyTeams.map((team, idx) => {
+              const isSelected = selectedTeamId === team.id;
+              return (
+                <button
+                  key={team.id}
+                  type="button"
+                  onClick={() => setSelectedTeamId(team.id)}
+                  className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-all ${
+                    isSelected
+                      ? 'border-[#FACC15] bg-[#FACC15]/12 shadow-[0_0_16px_rgba(250,204,21,0.18)]'
+                      : 'border-zinc-800 bg-zinc-950 hover:border-zinc-600'
+                  }`}
+                >
+                  <span
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/15 font-mono text-[10px] font-black text-white"
+                    style={{
+                      background: `linear-gradient(135deg, ${team.hex} 0%, ${team.hex}cc 65%, ${team.accentHex} 100%)`,
+                    }}
+                  >
+                    {team.shortCode}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[11px] font-black text-white">{team.name}</div>
+                    <div className="font-mono text-[10px] text-zinc-400">
+                      {isSelected ? 'Seu carro (P1)' : `Grid P${idx + 1}`}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -1981,14 +2231,14 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Create New 8-Player Global Betting Room */}
+        {/* Create New Dynamic 2..8-Car Global Betting Room */}
         <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5 lg:col-span-5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-black text-white uppercase">
               {t('game.createRoomTitle', { game: t('games.f1.short') })}
             </h2>
             <span className="rounded-md bg-[#FACC15]/15 px-2 py-0.5 font-mono text-[11px] font-black text-[#FACC15]">
-              {F1_MAX_PLAYERS}P MAX
+              {selectedCarCount}P · {selectedCarCount}x
             </span>
           </div>
           <p className="mt-1 text-xs text-zinc-400">
@@ -2110,8 +2360,14 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                   {formatF1Currency(createAccountDebitPreview, accountCurrency)}
                 </span>
               </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-400">Multiplicador do grid ({selectedCarCount} carros):</span>
+                <span className="font-mono font-black text-[#FACC15]">{selectedCarCount}x</span>
+              </div>
               <div className="flex items-center justify-between gap-2 border-t border-zinc-800/80 pt-1.5">
-                <span className="text-zinc-400">Prêmio 1º lugar (grid 8/8):</span>
+                <span className="text-zinc-400">
+                  Prêmio 1º lugar (grid {selectedCarCount}/{selectedCarCount}):
+                </span>
                 <span className="font-mono font-black text-emerald-400">
                   {formatF1Brl(createFullGridPrizePreview.winnerPrizeBrl)} /{' '}
                   {formatF1Usd(createFullGridPrizePreview.winnerPrizeUsd)}
@@ -2230,7 +2486,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                               : 'bg-emerald-500/15 text-emerald-300'
                           }`}
                         >
-                          {count}/{max} jogadores
+                          {count}/{max} carros · {max}x
                         </span>
                       </div>
 
@@ -2240,7 +2496,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
                           Entrada: {dualEntry.combined}
                         </span>
                         <span className="font-mono text-[11px] text-emerald-400">
-                          Prêmio 8P: {formatF1Brl(fullPrize.winnerPrizeBrl)} /{' '}
+                          Prêmio {max}P ({max}x): {formatF1Brl(fullPrize.winnerPrizeBrl)} /{' '}
                           {formatF1Usd(fullPrize.winnerPrizeUsd)}
                         </span>
                       </div>

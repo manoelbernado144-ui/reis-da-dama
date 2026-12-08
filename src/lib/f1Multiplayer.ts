@@ -6,7 +6,13 @@ import {
   validateF1BetAmount,
   type F1BetCurrency,
 } from './f1Betting';
-import { F1_MAX_PLAYERS, getF1TeamById, pickFirstAvailableF1TeamId } from './f1Teams';
+import {
+  F1_MAX_PLAYERS,
+  clampF1CarCount,
+  getActiveF1Teams,
+  getF1TeamById,
+  pickFirstAvailableF1TeamId,
+} from './f1Teams';
 import { supabase } from './supabase';
 
 export type F1RoomStatus = 'waiting' | 'racing' | 'finished';
@@ -288,6 +294,8 @@ export async function createF1Room(params: {
   roomName: string;
   userId: string;
   username: string;
+  maxPlayers?: number;
+  preferredColor?: string;
   betAmount: number;
   betCurrency: F1BetCurrency;
   exchangeRate: number;
@@ -300,6 +308,7 @@ export async function createF1Room(params: {
     return { room: null, players: [], error: validation.error };
   }
 
+  const safeMaxPlayers = clampF1CarCount(params.maxPlayers);
   const safeRate = sanitizeF1Rate(params.exchangeRate);
   const safeAmount = roundMoney2(params.betAmount);
   const cleanName = params.roomName.trim() || `GP de ${params.username.split(' ')[0] || 'F1'}`;
@@ -307,7 +316,7 @@ export async function createF1Room(params: {
   const payload: Record<string, unknown> = {
     name: cleanName,
     status: 'waiting',
-    max_players: F1_MAX_PLAYERS,
+    max_players: safeMaxPlayers,
     host_id: params.userId,
     bet_amount: safeAmount,
     bet_currency: params.betCurrency,
@@ -317,6 +326,7 @@ export async function createF1Room(params: {
   let createdRow: Record<string, unknown> | null = null;
   let lastErr: unknown = null;
   let strippedBetCols = false;
+  let strippedMaxPlayers = false;
 
   for (let attempt = 0; attempt < 8; attempt++) {
     const { data, error } = await supabase
@@ -335,6 +345,9 @@ export async function createF1Room(params: {
     const missingCol = extractMissingColumn(error);
     if (missingCol && missingCol in payload) {
       delete payload[missingCol];
+      if (missingCol === 'max_players') {
+        strippedMaxPlayers = true;
+      }
       if (
         missingCol === 'bet_amount' ||
         missingCol === 'bet_currency' ||
@@ -355,19 +368,23 @@ export async function createF1Room(params: {
   }
 
   const normalizedRoom = normalizeF1Room(createdRow, 0, safeRate);
-  const roomWithBet: F1Room = strippedBetCols
-    ? {
-        ...normalizedRoom,
-        bet_amount: safeAmount,
-        bet_currency: params.betCurrency,
-        exchange_rate: safeRate,
-      }
-    : normalizedRoom;
+  const roomWithBet: F1Room = {
+    ...normalizedRoom,
+    max_players: strippedMaxPlayers ? safeMaxPlayers : normalizedRoom.max_players,
+    ...(strippedBetCols
+      ? {
+          bet_amount: safeAmount,
+          bet_currency: params.betCurrency,
+          exchange_rate: safeRate,
+        }
+      : {}),
+  };
 
   const joined = await joinF1Room({
     roomId: roomWithBet.id,
     userId: params.userId,
     username: params.username,
+    preferredColor: params.preferredColor,
     paidCurrency: params.paidCurrency,
     paidAmount: params.paidAmount,
     paidBrl: params.paidBrl,
@@ -379,7 +396,9 @@ export async function createF1Room(params: {
   }
 
   return {
-    room: joined.room ?? roomWithBet,
+    room: joined.room
+      ? { ...joined.room, max_players: strippedMaxPlayers ? safeMaxPlayers : joined.room.max_players }
+      : roomWithBet,
     players: joined.players,
   };
 }
@@ -391,6 +410,7 @@ export async function joinF1Room(params: {
   roomId: string;
   userId: string;
   username: string;
+  preferredColor?: string;
   paidCurrency?: F1BetCurrency;
   paidAmount?: number;
   paidBrl?: number;
@@ -410,12 +430,27 @@ export async function joinF1Room(params: {
     return { room: null, players: [], error: 'Esta corrida já iniciou ou foi finalizada.' };
   }
 
-  const maxPlayers = current.room.max_players || F1_MAX_PLAYERS;
+  const maxPlayers = clampF1CarCount(current.room.max_players || F1_MAX_PLAYERS);
   if (current.players.length >= maxPlayers) {
     return { room: null, players: [], error: `Sala lotada (${maxPlayers}/${maxPlayers} pilotos).` };
   }
 
-  const assignedColor = pickFirstAvailableF1TeamId(current.players.map((p) => p.color));
+  const activeTeams = getActiveF1Teams(maxPlayers);
+  const takenIds = new Set(current.players.map((p) => getF1TeamById(p.color).id));
+  const normalizedPreferred = params.preferredColor
+    ? getF1TeamById(params.preferredColor).id
+    : null;
+  const canUsePreferred = Boolean(
+    normalizedPreferred &&
+      activeTeams.some((t) => t.id === normalizedPreferred) &&
+      !takenIds.has(normalizedPreferred),
+  );
+  const assignedColor = canUsePreferred && normalizedPreferred
+    ? normalizedPreferred
+    : pickFirstAvailableF1TeamId(
+        current.players.map((p) => p.color),
+        maxPlayers,
+      );
   const optionalCols: Record<string, unknown> = {};
   if (params.paidCurrency) optionalCols.paid_currency = params.paidCurrency;
   if (typeof params.paidAmount === 'number') optionalCols.paid_amount = roundMoney2(params.paidAmount);
@@ -499,7 +534,12 @@ export async function updateF1PlayerColor(params: {
   userId: string;
   colorId: string;
 }): Promise<{ ok: boolean; error?: string }> {
-  const { players } = await fetchF1RoomDetails(params.roomId);
+  const { room, players } = await fetchF1RoomDetails(params.roomId);
+  const maxPlayers = clampF1CarCount(room?.max_players || F1_MAX_PLAYERS);
+  const activeTeams = getActiveF1Teams(maxPlayers);
+  if (!activeTeams.some((t) => t.id === params.colorId)) {
+    return { ok: false, error: 'Este carro não está ativo no grid desta corrida.' };
+  }
   const takenByOther = players.some(
     (p) => p.user_id !== params.userId && getF1TeamById(p.color).id === params.colorId,
   );

@@ -30,6 +30,7 @@ import {
 } from './undergroundDriftAssets';
 
 export type RaceGameMode = 'drift' | 'f1';
+export type RaceCameraMode = 'chase' | 'tvpod' | 'topdown';
 
 export const TRACK_HALF_WIDTH = 11.5;
 export const TOTAL_LAPS = 3;
@@ -43,6 +44,8 @@ export interface TrackSample {
   nx: number;
   nz: number;
   curvature: number;
+  /** Signed curvature (+ = right turn / +normal apex, - = left turn / -normal apex) */
+  signedCurvature: number;
 }
 
 export interface ShortcutCorridor {
@@ -102,6 +105,8 @@ export interface F1GridCarConfig {
   underglowColor: number;
   hexColor: string;
   isLocal: boolean;
+  /** True when this grid car is driven by local AI (Solo AI Training with 2..8 cars) */
+  isAi?: boolean;
 }
 
 export interface F1CarMovePacket {
@@ -132,6 +137,7 @@ export interface RaceRacerSnapshot {
   hexColor: string;
   x: number;
   z: number;
+  heading: number;
   lap: number;
   progress: number;
   isLocal: boolean;
@@ -332,6 +338,7 @@ function buildCircuitData(): CircuitGeometryData {
       nx,
       nz,
       curvature: Math.abs(cross),
+      signedCurvature: cross,
     });
   }
 
@@ -2005,6 +2012,17 @@ interface RemoteMultiCar {
   lap: number;
   progress: number;
   lastTs: number;
+  /** Solo AI simulation fields (used when config.isAi is true) */
+  isAi: boolean;
+  sampleIdx: number;
+  aiT: number;
+  aiPrevT: number;
+  aiCrossedStart: boolean;
+  aiLat: number;
+  aiBaseLat: number;
+  aiOvertakeOffset: number;
+  aiPaceFactor: number;
+  aiPhaseOffset: number;
 }
 
 function createPilotNameplateSprite(username: string, hexColor: string): THREE.Sprite {
@@ -2060,6 +2078,8 @@ export class RacingEngine {
   private callbacks: RacingEngineCallbacks;
   private multiplayerGrid: F1GridCarConfig[] | null = null;
   private localGridConfig: F1GridCarConfig | null = null;
+  private gridSlotCount = 2;
+  private cameraMode: RaceCameraMode = 'chase';
   private remoteCars = new Map<string, RemoteMultiCar>();
 
   private playerRig: JdmCarRig;
@@ -2261,18 +2281,23 @@ export class RacingEngine {
       this.composer.addPass(new OutputPass());
     }
 
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.buildWorld(maxAniso);
-
-    const shadowTex = createContactShadowTexture();
     const multiGrid =
       options.multiplayerGrid && options.multiplayerGrid.length > 0
         ? options.multiplayerGrid.slice(0, 8)
         : null;
     this.multiplayerGrid = multiGrid;
     this.localGridConfig = multiGrid ? multiGrid.find((c) => c.isLocal) ?? multiGrid[0] : null;
+    this.gridSlotCount =
+      this.gameMode === 'f1'
+        ? Math.max(2, Math.min(8, multiGrid ? multiGrid.length : 2))
+        : 2;
 
-    // Mode-exclusive 3D vehicles: Mode 1 = Tuned JDM Drift Coupes | Mode 2 = Formula 1 Cars (up to 8 players)
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.buildWorld(maxAniso);
+
+    const shadowTex = createContactShadowTexture();
+
+    // Mode-exclusive 3D vehicles: Mode 1 = Tuned JDM Drift Coupes | Mode 2 = Formula 1 Cars (2..8 cars)
     if (this.gameMode === 'drift') {
       this.playerRig = createJdmDriftCarRig(
         0x0f52ba,
@@ -2310,6 +2335,8 @@ export class RacingEngine {
       );
       this.opponentRig.root.visible = false;
 
+      let aiOrder = 0;
+      const aiCount = multiGrid.filter((c) => !c.isLocal && c.isAi).length;
       for (const cfg of multiGrid) {
         if (cfg.isLocal) continue;
         const rig = createFerrariF1CarRig(
@@ -2323,6 +2350,14 @@ export class RacingEngine {
         const tag = createPilotNameplateSprite(cfg.username, cfg.hexColor);
         rig.root.add(tag);
         this.scene.add(rig.root);
+        const isAi = Boolean(cfg.isAi);
+        // Spread AI pace naturally across the pack so cars race cleanly and never clump
+        const paceStep = aiCount > 1 ? aiOrder / (aiCount - 1) : 0.5;
+        const aiPaceFactor = 0.89 + paceStep * 0.14;
+        const aiPhaseOffset = aiOrder * 1.17;
+        const isRightCol = cfg.gridIndex % 2 === 1;
+        const aiBaseLat = (isRightCol ? 1 : -1) * (2.6 + (aiOrder % 3) * 0.85);
+        if (isAi) aiOrder += 1;
         this.remoteCars.set(cfg.userId, {
           config: cfg,
           rig,
@@ -2345,6 +2380,16 @@ export class RacingEngine {
           lap: 1,
           progress: 0,
           lastTs: 0,
+          isAi,
+          sampleIdx: 0,
+          aiT: 0.988,
+          aiPrevT: 0.988,
+          aiCrossedStart: false,
+          aiLat: aiBaseLat,
+          aiBaseLat,
+          aiOvertakeOffset: 0,
+          aiPaceFactor,
+          aiPhaseOffset,
         });
       }
     } else {
@@ -2501,28 +2546,30 @@ export class RacingEngine {
     curbRight.receiveShadow = !this.isSoftwareGl;
     this.scene.add(curbLeft, curbRight);
 
-    // 6. Contrasting Concrete Jersey Barriers with Dynamic Shadows
+    // 6. Solid Continuous Concrete / FIA TecPro Barriers with Dynamic Shadows
     const barrierMat = new THREE.MeshStandardMaterial({
-      color: 0xb8c2ce,
-      metalness: 0.06,
-      roughness: 0.76,
+      color: this.gameMode === 'f1' ? 0xdbe4ee : 0xb8c2ce,
+      metalness: 0.08,
+      roughness: 0.72,
       side: THREE.DoubleSide,
     });
     const topBandMat = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      metalness: 0.38,
+      color: this.gameMode === 'f1' ? 0xdc2626 : 0x334155,
+      metalness: 0.3,
       roughness: 0.45,
       side: THREE.DoubleSide,
     });
     const railOffset = TRACK_HALF_WIDTH + 2.45;
+    // In F1 mode, BOTH inner and outer guard rails are 100% continuous solid walls (no street-shortcut gaps)
+    const innerGaps = this.gameMode === 'f1' ? undefined : this.circuit.innerBarrierGaps;
     const railL = new THREE.Mesh(buildGuardRailRibbon(samples, -railOffset, 0.05, 1.15), barrierMat);
-    const railLTop = new THREE.Mesh(buildGuardRailRibbon(samples, -railOffset, 1.15, 1.32), topBandMat);
+    const railLTop = new THREE.Mesh(buildGuardRailRibbon(samples, -railOffset, 1.15, 1.38), topBandMat);
     const railR = new THREE.Mesh(
-      buildGuardRailRibbon(samples, railOffset, 0.05, 1.15, this.circuit.innerBarrierGaps),
+      buildGuardRailRibbon(samples, railOffset, 0.05, 1.15, innerGaps),
       barrierMat
     );
     const railRTop = new THREE.Mesh(
-      buildGuardRailRibbon(samples, railOffset, 1.15, 1.32, this.circuit.innerBarrierGaps),
+      buildGuardRailRibbon(samples, railOffset, 1.15, 1.38, innerGaps),
       topBandMat
     );
     if (!this.isSoftwareGl) {
@@ -2611,23 +2658,13 @@ export class RacingEngine {
     this.scene.add(startLine);
 
     const gridPaintMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.65 });
-    const gridSlotsCount = this.gameMode === 'f1' ? 8 : 2;
+    const gridSlotsCount = this.gameMode === 'f1' ? this.gridSlotCount : 2;
     for (let slotIdx = 0; slotIdx < gridSlotsCount; slotIdx++) {
-      const row = Math.floor(slotIdx / 2);
-      const isRight = slotIdx % 2 === 1;
-      const sampleOffset = this.gameMode === 'f1' ? 5 + row * 4 + (isRight ? 2 : 0) : 5;
-      const idx = (samples.length - sampleOffset + samples.length) % samples.length;
-      const gridMarkSample = samples[idx];
-      const gridAngle = Math.atan2(gridMarkSample.tx, gridMarkSample.tz);
-      const lat = isRight ? 3.6 : -3.6;
+      const slotPose = this.getGridSlotPose(slotIdx);
 
       const boxGroup = new THREE.Group();
-      boxGroup.position.set(
-        gridMarkSample.x + gridMarkSample.nx * lat,
-        0.092,
-        gridMarkSample.z + gridMarkSample.nz * lat
-      );
-      boxGroup.rotation.y = gridAngle;
+      boxGroup.position.set(slotPose.x, 0.092, slotPose.z);
+      boxGroup.rotation.y = slotPose.heading;
 
       const frontLine = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 0.28), gridPaintMat);
       frontLine.rotation.x = -Math.PI / 2;
@@ -3396,16 +3433,22 @@ export class RacingEngine {
 
   private getGridSlotPose(slotIndex: number) {
     const samples = this.circuit.samples;
-    const clamped = Math.max(0, Math.min(7, slotIndex));
+    const totalSlots = this.gameMode === 'f1' ? Math.max(2, Math.min(8, this.gridSlotCount)) : 2;
+    const clamped = Math.max(0, Math.min(totalSlots - 1, slotIndex));
     const row = Math.floor(clamped / 2);
     const isRight = clamped % 2 === 1;
-    const sampleOffset = this.gameMode === 'f1' ? 5 + row * 4 + (isRight ? 2 : 0) : 5;
+    // Dynamic FIA 2-by-2 staggered grid spacing tailored to active car count (2..8) so cars never overlap
+    const rowStep = totalSlots <= 4 ? 5 : 4;
+    const stagger = 2;
+    const sampleOffset = this.gameMode === 'f1' ? 5 + row * rowStep + (isRight ? stagger : 0) : 5;
     const idx = (samples.length - sampleOffset + samples.length) % samples.length;
     const sample = samples[idx];
-    const lat = isRight ? 3.6 : -3.6;
+    const latMagnitude = this.gameMode === 'f1' ? (totalSlots <= 4 ? 3.9 : 3.6) : 3.6;
+    const lat = isRight ? latMagnitude : -latMagnitude;
     return {
       idx,
       sample,
+      lat,
       x: sample.x + sample.nx * lat,
       z: sample.z + sample.nz * lat,
       heading: Math.atan2(sample.tx, sample.tz),
@@ -3506,6 +3549,12 @@ export class RacingEngine {
         remote.lap = 1;
         remote.progress = 0;
         remote.lastTs = 0;
+        remote.sampleIdx = pose.idx;
+        remote.aiT = pose.sample.t;
+        remote.aiPrevT = pose.sample.t;
+        remote.aiCrossedStart = false;
+        remote.aiLat = pose.lat;
+        remote.aiOvertakeOffset = 0;
         this.syncCarRig(remote.rig, remote.x, remote.y, remote.z, remote.heading, 0, 0, false, false, 0, 0);
       }
     }
@@ -3529,6 +3578,14 @@ export class RacingEngine {
 
   public setMuted(muted: boolean) {
     this.audio.setMuted(muted);
+  }
+
+  public setCameraMode(mode: RaceCameraMode) {
+    this.cameraMode = mode;
+  }
+
+  public getCameraMode(): RaceCameraMode {
+    return this.cameraMode;
   }
 
   /** Official Formula 1 5-Red-Lights Start Procedure (lights 1..5 on sequentially, then ALL OUT for Lights Out!) */
@@ -3702,6 +3759,167 @@ export class RacingEngine {
     return bestIdx;
   }
 
+  /**
+   * Computes continuous interpolated track projection & lateral offset for any (x, z)
+   * so wall collision and racing-line AI have zero discrete sample-step jitter.
+   */
+  private computeContinuousTrackProjection(x: number, z: number, sampleIdx: number) {
+    const samples = this.circuit.samples;
+    const n = samples.length;
+    const curr = samples[sampleIdx];
+    const nextIdx = (sampleIdx + 1) % n;
+    const prevIdx = (sampleIdx - 1 + n) % n;
+    const next = samples[nextIdx];
+    const prev = samples[prevIdx];
+
+    // Determine whether (x, z) lies forward or backward along the segment around curr
+    const segFx = next.x - curr.x;
+    const segFz = next.z - curr.z;
+    const segFLenSq = segFx * segFx + segFz * segFz || 1;
+    const relX = x - curr.x;
+    const relZ = z - curr.z;
+    const forwardProj = (relX * segFx + relZ * segFz) / segFLenSq;
+
+    let ax: number;
+    let az: number;
+    let bx: number;
+    let bz: number;
+    let sA: TrackSample;
+    let sB: TrackSample;
+    let u: number;
+
+    if (forwardProj >= 0) {
+      sA = curr;
+      sB = next;
+      ax = curr.x;
+      az = curr.z;
+      bx = next.x;
+      bz = next.z;
+      u = THREE.MathUtils.clamp(forwardProj, 0, 1);
+    } else {
+      const segBx = curr.x - prev.x;
+      const segBz = curr.z - prev.z;
+      const segBLenSq = segBx * segBx + segBz * segBz || 1;
+      const backProj = ((x - prev.x) * segBx + (z - prev.z) * segBz) / segBLenSq;
+      sA = prev;
+      sB = curr;
+      ax = prev.x;
+      az = prev.z;
+      bx = curr.x;
+      bz = curr.z;
+      u = THREE.MathUtils.clamp(backProj, 0, 1);
+    }
+
+    const cx = ax + (bx - ax) * u;
+    const cz = az + (bz - az) * u;
+    let tx = sA.tx + (sB.tx - sA.tx) * u;
+    let tz = sA.tz + (sB.tz - sA.tz) * u;
+    const tLen = Math.hypot(tx, tz) || 1;
+    tx /= tLen;
+    tz /= tLen;
+    const nx = -tz;
+    const nz = tx;
+    const lat = (x - cx) * nx + (z - cz) * nz;
+    let t = sA.t + (sB.t - sA.t) * u;
+    if (Math.abs(sB.t - sA.t) > 0.5) {
+      t = (sA.t + ((sB.t + 1 - sA.t) % 1) * u) % 1;
+    }
+
+    return { cx, cz, tx, tz, nx, nz, lat, t };
+  }
+
+  /**
+   * Solid inner & outer guard-rail collision solver using each car's oriented half-extent
+   * so neither tires nor front/rear wings can ever penetrate or cross track walls.
+   */
+  private resolveSolidTrackWallCollision(
+    x: number,
+    z: number,
+    vx: number,
+    vz: number,
+    heading: number,
+    sampleIdx: number,
+    allowDriftGaps: boolean
+  ): { x: number; z: number; vx: number; vz: number; heading: number; hit: boolean; impactSpeed: number } {
+    const proj = this.computeContinuousTrackProjection(x, z, sampleIdx);
+    const openInnerMouth =
+      allowDriftGaps &&
+      this.gameMode !== 'f1' &&
+      proj.lat > 0 &&
+      isSampleInGaps(sampleIdx, this.circuit.innerBarrierGaps);
+
+    if (openInnerMouth) {
+      return { x, z, vx, vz, heading, hit: false, impactSpeed: 0 };
+    }
+
+    const fx = Math.sin(heading);
+    const fz = Math.cos(heading);
+    const lx = Math.cos(heading);
+    const lz = -Math.sin(heading);
+
+    // Oriented bounding footprint projected onto the barrier normal (car width ~2.12m, length ~5.0m)
+    const halfWidth = this.gameMode === 'f1' ? 1.12 : 1.08;
+    const halfLength = this.gameMode === 'f1' ? 2.48 : 2.3;
+    const projHalfExtent = THREE.MathUtils.clamp(
+      halfWidth * Math.abs(lx * proj.nx + lz * proj.nz) +
+        halfLength * Math.abs(fx * proj.nx + fz * proj.nz),
+      halfWidth,
+      2.35
+    );
+
+    const railOffset = TRACK_HALF_WIDTH + 2.45;
+    const wallLimit = railOffset - projHalfExtent;
+
+    if (Math.abs(proj.lat) <= wallLimit) {
+      return { x, z, vx, vz, heading, hit: false, impactSpeed: 0 };
+    }
+
+    const sign = Math.sign(proj.lat) || 1;
+    const excess = Math.abs(proj.lat) - wallLimit;
+    const clampedX = x - proj.nx * sign * excess;
+    const clampedZ = z - proj.nz * sign * excess;
+
+    let newVx = vx;
+    let newVz = vz;
+    let newHeading = heading;
+    const vOut = vx * proj.nx * sign + vz * proj.nz * sign;
+    let impactSpeed = 0;
+
+    if (vOut > 0) {
+      impactSpeed = vOut;
+      const vTan = vx * proj.tx + vz * proj.tz;
+      // Realistic wall impact: light elastic push-back onto asphalt + speed scrub along barrier
+      const restitution = 0.26;
+      const impactRatio = THREE.MathUtils.clamp(vOut / 48, 0, 1);
+      const tangentScrub = THREE.MathUtils.clamp(0.92 - impactRatio * 0.34, 0.56, 0.92);
+      const nextVTan = vTan * tangentScrub;
+      const nextVNormal = -Math.max(1.4, vOut * restitution) * sign;
+
+      newVx = proj.tx * nextVTan + proj.nx * nextVNormal;
+      newVz = proj.tz * nextVTan + proj.nz * nextVNormal;
+
+      // Gently guide car nose back toward barrier tangent on glancing blows so it slides cleanly without jamming
+      const tangentHeading =
+        nextVTan >= -2 ? Math.atan2(proj.tx, proj.tz) : Math.atan2(-proj.tx, -proj.tz);
+      let hDiff = tangentHeading - heading;
+      while (hDiff > Math.PI) hDiff -= Math.PI * 2;
+      while (hDiff < -Math.PI) hDiff += Math.PI * 2;
+      if (Math.abs(hDiff) < 1.15) {
+        newHeading = heading + hDiff * THREE.MathUtils.clamp(0.18 + impactRatio * 0.24, 0.18, 0.42);
+      }
+    }
+
+    return {
+      x: clampedX,
+      z: clampedZ,
+      vx: newVx,
+      vz: newVz,
+      heading: newHeading,
+      hit: true,
+      impactSpeed,
+    };
+  }
+
   private stepPlayerPhysics(dt: number) {
     // Decay FIA steward alert & track-limit cooldown
     if (this.pStewardAlertTimer > 0) {
@@ -3742,28 +3960,19 @@ export class RacingEngine {
     const sampleIdx = this.findNearestSample(this.px, this.pz, this.pSampleIdx);
     this.pSampleIdx = sampleIdx;
     const sample = this.circuit.samples[sampleIdx];
-    const relX = this.px - sample.x;
-    const relZ = this.pz - sample.z;
-    const latOffset = relX * sample.nx + relZ * sample.nz;
+    const projTrack = this.computeContinuousTrackProjection(this.px, this.pz, sampleIdx);
+    const latOffset = projTrack.lat;
 
-    // F1-only DRS Zones & Pit Lane corridor
+    // F1-only DRS Zones (Pit Lane stays visually outside solid barrier, never breaks wall collision)
     this.pInDrsZone =
       this.gameMode === 'f1' &&
       !this.pActiveShortcut &&
       ((sample.t >= 0.02 && sample.t <= 0.145) || (sample.t >= 0.635 && sample.t <= 0.78));
+    this.pInPitLane = false;
 
-    this.pInPitLane =
-      this.gameMode === 'f1' &&
-      !this.pActiveShortcut &&
-      this.px < -13.2 &&
-      this.px > -22.8 &&
-      this.pz > -88 &&
-      this.pz < 52;
-
-    // ERS Battery / Turbo Overtake management (recharges 3x faster inside DRS zones & Pit Lane!)
+    // ERS Battery / Turbo Overtake management (recharges 3x faster inside DRS zones & under braking!)
     const wantsNitro =
       canDrive &&
-      !this.pInPitLane &&
       this.controls.nitro &&
       this.pNitro > 4 &&
       (accelIn > 0 || this.pSpeed > 8);
@@ -3773,12 +3982,11 @@ export class RacingEngine {
     } else {
       this.pNitroActive = false;
       const drsBonus = this.pInDrsZone ? 26 : 0;
-      const pitBonus = this.pInPitLane ? 45 : 0;
-      const driftHarvest = this.pLateralSlip > 0.25 ? 12 * this.pLateralSlip : 0;
-      const brakeHarvest = brakeIn > 0 && this.pSpeed > 15 ? 16 : 0;
+      const driftHarvest = this.pLateralSlip > 0.2 ? 12 * this.pLateralSlip : 0;
+      const brakeHarvest = brakeIn > 0 && this.pSpeed > 15 ? 18 : 0;
       this.pNitro = Math.min(
         100,
-        this.pNitro + ((this.raceStarted ? 7.5 : 20) + drsBonus + pitBonus + driftHarvest + brakeHarvest) * dt
+        this.pNitro + ((this.raceStarted ? 7.5 : 20) + drsBonus + driftHarvest + brakeHarvest) * dt
       );
     }
     this.pDrsOpen = canDrive && !this.pBraking && (this.pInDrsZone || this.pNitroActive) && this.pSpeed > 32;
@@ -3792,37 +4000,41 @@ export class RacingEngine {
     let forwardSpeed = this.pVx * fx + this.pVz * fz;
     let lateralSpeed = this.pVx * lx + this.pVz * lz;
 
-    // Razor-sharp F1 steering response
+    // Speed-sensitive steering response (planted high-speed F1 precision, crisp low-speed hairpins)
     const speedNorm = Math.min(1, Math.abs(forwardSpeed) / 92);
-    const maxSteer = 1.0 - speedNorm * 0.26;
+    const maxSteer = this.gameMode === 'f1' ? 1.0 - speedNorm * 0.36 : 1.0 - speedNorm * 0.26;
     this.pSteerAngle = THREE.MathUtils.damp(this.pSteerAngle, steerIn * maxSteer, 13.5, dt);
 
-    // Detect shortcut entry or continuation
-    if (this.pActiveShortcut) {
-      const proj = this.projectOnShortcut(this.pActiveShortcut, this.px, this.pz);
-      if (proj.s < -7.5 || proj.s > this.pActiveShortcut.length + 7.5 || Math.abs(proj.lat) > this.pActiveShortcut.halfWidth + 4.5) {
-        this.pActiveShortcut = null;
-        this.pRampPeakCrossed = false;
-        this.pJumpBonusGiven = false;
-      }
-    } else {
-      for (const sc of this.circuit.shortcuts) {
-        const proj = this.projectOnShortcut(sc, this.px, this.pz);
-        if (proj.s >= -5.5 && proj.s <= sc.length + 5.5 && Math.abs(proj.lat) <= sc.halfWidth + 0.8) {
-          this.pActiveShortcut = sc;
+    // Street shortcuts are exclusive to Drift mode; F1 stays strictly on the official closed FIA circuit
+    if (this.gameMode === 'drift') {
+      if (this.pActiveShortcut) {
+        const proj = this.projectOnShortcut(this.pActiveShortcut, this.px, this.pz);
+        if (proj.s < -7.5 || proj.s > this.pActiveShortcut.length + 7.5 || Math.abs(proj.lat) > this.pActiveShortcut.halfWidth + 4.5) {
+          this.pActiveShortcut = null;
           this.pRampPeakCrossed = false;
           this.pJumpBonusGiven = false;
-          break;
+        }
+      } else {
+        for (const sc of this.circuit.shortcuts) {
+          const proj = this.projectOnShortcut(sc, this.px, this.pz);
+          if (proj.s >= -5.5 && proj.s <= sc.length + 5.5 && Math.abs(proj.lat) <= sc.halfWidth + 0.8) {
+            this.pActiveShortcut = sc;
+            this.pRampPeakCrossed = false;
+            this.pJumpBonusGiven = false;
+            break;
+          }
         }
       }
+    } else {
+      this.pActiveShortcut = null;
     }
 
     const inShortcut = this.pActiveShortcut !== null;
-    const onCurbOrGrass = !inShortcut && !this.pInPitLane && Math.abs(latOffset) > TRACK_HALF_WIDTH + 0.15;
+    const onCurbOrGrass = !inShortcut && Math.abs(latOffset) > TRACK_HALF_WIDTH + 0.15;
 
     // OFFICIAL F1 RULE (Mode 2 only): Track Limits (4 wheels outside white boundary line -> +5s penalty on 3rd strike!)
     const overWhiteLine =
-      this.gameMode === 'f1' && !inShortcut && !this.pInPitLane && Math.abs(latOffset) > TRACK_HALF_WIDTH - 0.55;
+      this.gameMode === 'f1' && !inShortcut && Math.abs(latOffset) > TRACK_HALF_WIDTH - 0.35;
     if (canDrive && overWhiteLine && this.pSpeed > 18 && this.pTrackLimitsCooldown <= 0) {
       this.pTrackLimitsCount += 1;
       this.pTrackLimitsCooldown = 2.8;
@@ -3835,85 +4047,108 @@ export class RacingEngine {
       this.pStewardAlertTimer = 3.2;
     }
 
-    // Mode-specific speed profiles: Mode 1 Drift Street vs Mode 2 F1 Grand Prix
-    const pitMaxMs = 22.2; // 80 km/h Pit Lane speed limit
-    const baseTopMs = this.gameMode === 'f1' ? 88 : 78;
-    const maxForward = this.pInPitLane
-      ? pitMaxMs
-      : this.pNitroActive
-        ? this.gameMode === 'f1'
-          ? 106
-          : 102
-        : this.pInDrsZone
-          ? 95
-          : onCurbOrGrass
-            ? 60
-            : baseTopMs;
-    const maxReverse = -20;
+    // Mode-specific speed profiles: Mode 1 Drift Street vs Mode 2 Official Formula 1 Grand Prix
+    const baseTopMs = this.gameMode === 'f1' ? 89 : 78;
+    const maxForward = this.pNitroActive
+      ? this.gameMode === 'f1'
+        ? 105
+        : 102
+      : this.pInDrsZone
+        ? 96
+        : onCurbOrGrass
+          ? 64
+          : baseTopMs;
+    const maxReverse = -18;
     this.pBraking = brakeIn > 0 && forwardSpeed > 1.5;
 
     if (accelIn > 0 && !this.pAirborne) {
+      const accelBase = this.gameMode === 'f1' ? 40 : 36.5;
       const accelForce = this.pNitroActive
-        ? 64
-        : 36.5 * (1 - Math.max(0, forwardSpeed / (maxForward * 1.16)) * 0.48);
+        ? 62
+        : accelBase * (1 - Math.max(0, forwardSpeed / (maxForward * 1.15)) * 0.52);
       forwardSpeed += accelForce * dt;
     } else if (this.pNitroActive && !this.pAirborne) {
-      forwardSpeed += 52 * dt;
+      forwardSpeed += 50 * dt;
     }
 
     if (brakeIn > 0 && !this.pAirborne) {
       if (forwardSpeed > 1.2) {
-        // Light brake tap while steering initiates a drift without killing all forward momentum
-        const brakeDecel = Math.abs(steerIn) > 0.35 && forwardSpeed > 22 ? 26 : 48;
+        const brakeDecel =
+          this.gameMode === 'f1'
+            ? 58 // High-downforce carbon-ceramic F1 brakes
+            : Math.abs(steerIn) > 0.35 && forwardSpeed > 22
+              ? 26
+              : 48;
         forwardSpeed = Math.max(0, forwardSpeed - brakeDecel * dt);
       } else {
         forwardSpeed = Math.max(maxReverse, forwardSpeed - 18 * dt);
       }
     }
 
-    // Natural rolling & aerodynamic drag
-    const drag = this.pAirborne ? 0.06 : onCurbOrGrass ? 1.35 : accelIn > 0 || this.pNitroActive ? 0.14 : 0.46;
+    // Natural rolling, cornering scrub & aerodynamic drag
+    const cornerScrub = this.gameMode === 'f1' ? Math.abs(this.pSteerAngle) * 0.14 : 0;
+    const drag = this.pAirborne
+      ? 0.06
+      : onCurbOrGrass
+        ? 1.2
+        : (accelIn > 0 || this.pNitroActive ? 0.14 : 0.48) + cornerScrub;
     forwardSpeed *= Math.exp(-drag * dt);
     if (forwardSpeed > maxForward && !this.pAirborne) {
       forwardSpeed = THREE.MathUtils.damp(forwardSpeed, maxForward, 2.8, dt);
     }
 
-    // Responsive Underground Drift Physics: controlled rear traction loss + counter-steer stability
+    // True Vehicle Steering & Lateral Tire Friction
+    // Mode 2 (F1): High-downforce slick tires — razor-sharp turn-in, subtle realistic slip at the limit, NEVER slides sideways!
+    // Mode 1 (Drift): Controlled tail-kick drift physics preserved
+    const isF1 = this.gameMode === 'f1';
     const initiatingDrift =
+      !isF1 &&
       !this.pAirborne &&
       Math.abs(this.pSteerAngle) > 0.36 &&
       Math.abs(forwardSpeed) > 22 &&
       (brakeIn > 0 || Math.abs(this.pSteerAngle) > 0.56 || Math.abs(lateralSpeed) > 3.6);
 
+    // Strictly zero yaw rate when stationary — car NEVER rotates in place!
     if (Math.abs(forwardSpeed) > 0.35) {
-      const steerFactor = Math.min(1, Math.abs(forwardSpeed) / 13);
+      const steerFactor = Math.min(1, Math.abs(forwardSpeed) / (isF1 ? 9.5 : 13));
       const turnDir = forwardSpeed >= 0 ? 1 : -1;
       const airTurnScale = this.pAirborne ? 0.25 : 1.0;
+      const baseTurnRate = isF1 ? 2.08 : 1.82;
       const driftYawBoost = initiatingDrift ? 1.24 : 1.0;
-      const yawRate = this.pSteerAngle * 1.82 * steerFactor * turnDir * airTurnScale * driftYawBoost;
+      const yawRate = this.pSteerAngle * baseTurnRate * steerFactor * turnDir * airTurnScale * driftYawBoost;
       this.pHeading += yawRate * dt;
 
-      // Kick the rear tail smoothly outward during high-speed cornering/braking drifts
       if (initiatingDrift) {
         const kickDir = -Math.sign(this.pSteerAngle);
         const kickStrength = (brakeIn > 0 ? 14.5 : 8.5) * Math.min(1, Math.abs(forwardSpeed) / 55);
         lateralSpeed += kickDir * kickStrength * dt;
+      } else if (isF1 && Math.abs(this.pSteerAngle) > 0.25 && forwardSpeed > 32) {
+        // Subtle realistic lateral tire load transfer under hard F1 cornering (keeps slip within ~3-10 deg)
+        const loadTransfer = -Math.sign(this.pSteerAngle) * Math.abs(this.pSteerAngle) * 2.2 * Math.min(1, forwardSpeed / 70);
+        lateralSpeed += loadTransfer * dt;
       }
     }
 
-    // Dynamic lateral grip: drops smoothly during controlled drifts so car slides cleanly around hairpins
+    // Dynamic lateral tire grip: high aero downforce in F1 prevents sideways crabbing
     const grip = this.pAirborne
       ? 1.1
-      : onCurbOrGrass
-        ? 4.0
-        : initiatingDrift
-          ? 2.85
-          : Math.abs(lateralSpeed) > 4.2
-            ? 4.6
-            : 9.2;
-    lateralSpeed = THREE.MathUtils.clamp(lateralSpeed * Math.exp(-grip * dt), -24, 24);
+      : isF1
+        ? onCurbOrGrass
+          ? 6.4
+          : this.pBraking && Math.abs(this.pSteerAngle) > 0.35
+            ? 9.6
+            : 13.8
+        : onCurbOrGrass
+          ? 4.0
+          : initiatingDrift
+            ? 2.85
+            : Math.abs(lateralSpeed) > 4.2
+              ? 4.6
+              : 9.2;
+    const maxLat = isF1 ? 10.5 : 24;
+    lateralSpeed = THREE.MathUtils.clamp(lateralSpeed * Math.exp(-grip * dt), -maxLat, maxLat);
 
-    // Recompose world velocity along updated heading
+    // Recompose world velocity strictly along updated heading + lateral tire slip
     const nfx = Math.sin(this.pHeading);
     const nfz = Math.cos(this.pHeading);
     const nlx = Math.cos(this.pHeading);
@@ -3928,13 +4163,13 @@ export class RacingEngine {
     // Boundary Collisions & Vertical Jump Ramp Physics
     let targetGroundY = 0.06;
     let rampSlopePitch = 0;
+    let wallImpactSpeed = 0;
 
     if (this.pActiveShortcut) {
       const sc = this.pActiveShortcut;
       const proj = this.projectOnShortcut(sc, this.px, this.pz);
-      const scWallLimit = sc.halfWidth - 1.05;
+      const scWallLimit = sc.halfWidth - 1.15;
 
-      // Constrain cleanly inside shortcut concrete walls (scrape bounce + speed scrub on impact)
       if (proj.s > 0.5 && proj.s < sc.length - 0.5 && Math.abs(proj.lat) > scWallLimit) {
         const sign = Math.sign(proj.lat);
         const excess = Math.abs(proj.lat) - scWallLimit;
@@ -3943,22 +4178,21 @@ export class RacingEngine {
 
         const vOut = this.pVx * sc.nx * sign + this.pVz * sc.nz * sign;
         if (vOut > 0) {
-          this.pVx -= sc.nx * sign * vOut * 1.3;
-          this.pVz -= sc.nz * sign * vOut * 1.3;
+          wallImpactSpeed = vOut;
+          this.pVx -= sc.nx * sign * vOut * 1.28;
+          this.pVz -= sc.nz * sign * vOut * 1.28;
           this.pVx *= 0.8;
           this.pVz *= 0.8;
           this.shakeIntensity = Math.min(0.48, Math.max(this.shakeIntensity, vOut * 0.03));
         }
       }
 
-      // Credit checkpoint sectors cleanly once halfway through the shortcut!
       if (proj.s > sc.length * 0.45) {
         this.pCheckpointMask |= sc.coveredSectorsMask;
       }
 
       targetGroundY = this.getShortcutGroundY(sc, proj.s);
 
-      // Jump Ramp Launch & Pitch Dynamics
       if (sc.id === 'ramp' && sc.rampHeight > 0) {
         const speedAlongSc = this.pVx * sc.dx + this.pVz * sc.dz;
         if (proj.s >= sc.rampStart && proj.s <= sc.rampPeak && !this.pAirborne) {
@@ -3976,30 +4210,27 @@ export class RacingEngine {
         }
       }
     } else {
-      // Main street concrete Jersey barrier collision (OPEN inside innerBarrierGaps!)
+      // Solid inner & outer guard-rail collision (100% closed walls in F1 mode — NEVER pass through!)
       const postIdx = this.findNearestSample(this.px, this.pz, this.pSampleIdx);
       this.pSampleIdx = postIdx;
-      const s = this.circuit.samples[postIdx];
-      const rX = this.px - s.x;
-      const rZ = this.pz - s.z;
-      const postLat = rX * s.nx + rZ * s.nz;
-      const inPitCorridorZ = this.gameMode === 'f1' && this.pz > -88 && this.pz < 52 && this.px < 2;
-      const wallLimit = postLat < 0 && inPitCorridorZ ? TRACK_HALF_WIDTH + 9.2 : TRACK_HALF_WIDTH + 1.35;
-      const openInnerMouth = postLat > 0 && isSampleInGaps(postIdx, this.circuit.innerBarrierGaps);
-
-      if (Math.abs(postLat) > wallLimit && !openInnerMouth) {
-        const sign = Math.sign(postLat);
-        const excess = Math.abs(postLat) - wallLimit;
-        this.px -= s.nx * sign * excess;
-        this.pz -= s.nz * sign * excess;
-
-        const vOut = this.pVx * s.nx * sign + this.pVz * s.nz * sign;
-        if (vOut > 0) {
-          this.pVx -= s.nx * sign * vOut * 1.28;
-          this.pVz -= s.nz * sign * vOut * 1.28;
-          this.pVx *= 0.84;
-          this.pVz *= 0.84;
-          this.shakeIntensity = Math.min(0.45, Math.max(this.shakeIntensity, vOut * 0.025));
+      const wallRes = this.resolveSolidTrackWallCollision(
+        this.px,
+        this.pz,
+        this.pVx,
+        this.pVz,
+        this.pHeading,
+        postIdx,
+        this.gameMode === 'drift'
+      );
+      if (wallRes.hit) {
+        this.px = wallRes.x;
+        this.pz = wallRes.z;
+        this.pVx = wallRes.vx;
+        this.pVz = wallRes.vz;
+        this.pHeading = wallRes.heading;
+        wallImpactSpeed = wallRes.impactSpeed;
+        if (wallImpactSpeed > 1.2) {
+          this.shakeIntensity = Math.min(0.46, Math.max(this.shakeIntensity, wallImpactSpeed * 0.024));
         }
       }
     }
@@ -4031,38 +4262,87 @@ export class RacingEngine {
       this.pAirborne = false;
     }
 
-    // Soft car-to-car bump collision
-    const dxOpp = this.px - this.oppX;
-    const dzOpp = this.pz - this.oppZ;
-    const distOpp = Math.hypot(dxOpp, dzOpp);
-    const minSep = 2.8;
-    if (distOpp > 0.01 && distOpp < minSep && Math.abs(this.py - this.oppY) < 1.8 && this.raceStarted) {
-      const push = (minSep - distOpp) * 0.6;
-      const ux = dxOpp / distOpp;
-      const uz = dzOpp / distOpp;
-      this.px += ux * push;
-      this.pz += uz * push;
-      this.pVx += ux * 5.5;
-      this.pVz += uz * 5.5;
-      this.shakeIntensity = Math.min(0.35, Math.max(this.shakeIntensity, 0.18));
+    // Solid Car-to-Car Collision (all visible cars in multi-car F1 grid OR legacy 1v1 opponent)
+    if (this.raceStarted) {
+      if (this.multiplayerGrid) {
+        const minSep = 2.55;
+        for (const remote of this.remoteCars.values()) {
+          const dxR = this.px - remote.x;
+          const dzR = this.pz - remote.z;
+          const distR = Math.hypot(dxR, dzR);
+          if (distR > 0.01 && distR < minSep && Math.abs(this.py - remote.y) < 1.8) {
+            const ux = dxR / distR;
+            const uz = dzR / distR;
+            const overlap = minSep - distR;
+            const pushPlayer = remote.isAi ? overlap * 0.52 : overlap * 0.85;
+            this.px += ux * pushPlayer;
+            this.pz += uz * pushPlayer;
+            if (remote.isAi) {
+              remote.x -= ux * overlap * 0.48;
+              remote.z -= uz * overlap * 0.48;
+            }
+            const relVn = (this.pVx - remote.vx) * ux + (this.pVz - remote.vz) * uz;
+            if (relVn < 0) {
+              const impulse = Math.min(14, -relVn * 0.65 + 2.2);
+              this.pVx += ux * impulse;
+              this.pVz += uz * impulse;
+              if (remote.isAi) {
+                remote.vx -= ux * impulse * 0.7;
+                remote.vz -= uz * impulse * 0.7;
+              }
+              wallImpactSpeed = Math.max(wallImpactSpeed, Math.abs(relVn));
+              this.shakeIntensity = Math.min(0.36, Math.max(this.shakeIntensity, 0.16));
+            }
+            // Re-enforce solid track wall after car bump so player can never be pushed through a wall!
+            const clampPost = this.resolveSolidTrackWallCollision(
+              this.px,
+              this.pz,
+              this.pVx,
+              this.pVz,
+              this.pHeading,
+              this.pSampleIdx,
+              false
+            );
+            this.px = clampPost.x;
+            this.pz = clampPost.z;
+            this.pVx = clampPost.vx;
+            this.pVz = clampPost.vz;
+          }
+        }
+      } else {
+        const dxOpp = this.px - this.oppX;
+        const dzOpp = this.pz - this.oppZ;
+        const distOpp = Math.hypot(dxOpp, dzOpp);
+        const minSep = 2.7;
+        if (distOpp > 0.01 && distOpp < minSep && Math.abs(this.py - this.oppY) < 1.8) {
+          const push = (minSep - distOpp) * 0.6;
+          const ux = dxOpp / distOpp;
+          const uz = dzOpp / distOpp;
+          this.px += ux * push;
+          this.pz += uz * push;
+          this.pVx += ux * 5.5;
+          this.pVz += uz * 5.5;
+          this.shakeIntensity = Math.min(0.35, Math.max(this.shakeIntensity, 0.18));
+        }
+      }
     }
 
     this.pSpeed = Math.hypot(this.pVx, this.pVz);
     this.pWheelSpin += (forwardSpeed / 0.41) * dt;
 
-    // Visual body suspension roll & pitch (including jump ramp climb & airborne nose tilt!)
-    const targetRoll = -this.pSteerAngle * Math.min(1, this.pSpeed / 45) * 0.075;
+    // Visual body suspension roll & pitch
+    const targetRoll = -this.pSteerAngle * Math.min(1, this.pSpeed / 45) * (isF1 ? 0.045 : 0.075);
     const airPitch = this.pAirborne ? THREE.MathUtils.clamp(-this.pVy * 0.022, -0.26, 0.22) : rampSlopePitch;
-    const accelPitch = this.pBraking ? 0.048 : this.pNitroActive ? -0.055 : accelIn > 0 ? -0.024 : 0;
+    const accelPitch = this.pBraking ? 0.042 : this.pNitroActive ? -0.046 : accelIn > 0 ? -0.02 : 0;
     this.pRoll = THREE.MathUtils.damp(this.pRoll, targetRoll, 9, dt);
     this.pPitch = THREE.MathUtils.damp(this.pPitch, airPitch + accelPitch, 10, dt);
 
-    // 4-Sector Anti-Shortcut Checkpoint & Lap Tracking (fairly supports official shortcuts!)
+    // 4-Sector Anti-Shortcut Checkpoint & Lap Tracking
     const postTrackIdx = this.findNearestSample(this.px, this.pz, this.pSampleIdx);
     this.pSampleIdx = postTrackIdx;
-    const trackSample = this.circuit.samples[postTrackIdx];
+    const postProj = this.computeContinuousTrackProjection(this.px, this.pz, postTrackIdx);
 
-    let currT = trackSample.t;
+    let currT = postProj.t;
     if (this.pActiveShortcut) {
       const sc = this.pActiveShortcut;
       const proj = this.projectOnShortcut(sc, this.px, this.pz);
@@ -4117,7 +4397,7 @@ export class RacingEngine {
       this.pTotalProgress = Math.max(0, this.pLap - 1 + lapFrac);
     }
 
-    // Track tire slip intensity, live drift angle & score, and emit realistic rear tire smoke + rubber skid marks!
+    // Track tire slip, hard braking lockup & emit crisp rubber skid marks + titanium/wall sparks!
     const slipAngleRad =
       this.pSpeed > 8 ? Math.atan2(Math.abs(lateralSpeed), Math.max(6, Math.abs(forwardSpeed))) : 0;
     const slipDeg = THREE.MathUtils.radToDeg(slipAngleRad);
@@ -4125,29 +4405,43 @@ export class RacingEngine {
 
     const rawSlip = this.pAirborne
       ? 0
-      : Math.abs(lateralSpeed) > 2.4 && this.pSpeed > 15
-        ? Math.min(1, (Math.abs(lateralSpeed) - 2.4) / 11)
-        : Math.abs(this.pSteerAngle) > 0.42 && this.pSpeed > 24
-          ? Math.min(0.88, (Math.abs(this.pSteerAngle) - 0.38) * (this.pSpeed / 44))
+      : Math.abs(lateralSpeed) > 2.2 && this.pSpeed > 15
+        ? Math.min(1, (Math.abs(lateralSpeed) - 2.2) / 10)
+        : Math.abs(this.pSteerAngle) > 0.45 && this.pSpeed > 26
+          ? Math.min(0.85, (Math.abs(this.pSteerAngle) - 0.4) * (this.pSpeed / 48))
           : 0;
     this.pLateralSlip = THREE.MathUtils.damp(this.pLateralSlip, rawSlip, 11, dt);
 
-    const isActivelyDrifting = !this.pAirborne && (this.pLateralSlip > 0.24 || this.pDriftAngleDeg > 11) && this.pSpeed > 16;
+    const hardBrakingMarks = this.pBraking && this.pSpeed > 24;
+    const isActivelyDrifting =
+      !this.pAirborne && (this.pLateralSlip > 0.22 || this.pDriftAngleDeg > 9) && this.pSpeed > 16;
     if (isActivelyDrifting && canDrive) {
       this.pDriftScore += Math.round((this.pDriftAngleDeg * 2.2 + this.pSpeed * 0.9) * dt * 10);
     }
 
-    // Tire smoke removed for 100% clear visibility; keep crisp drift skid marks & drift scoring intact
-    this.skidMarks.layDriftMarks(this.px, this.py, this.pz, this.pHeading, isActivelyDrifting);
+    this.skidMarks.layDriftMarks(
+      this.px,
+      this.py,
+      this.pz,
+      this.pHeading,
+      isActivelyDrifting || hardBrakingMarks || wallImpactSpeed > 3
+    );
 
-    // Emit Golden Titanium Underbody Sparks in F1 Grand Prix mode (> 195 km/h or kerbs)
+    // Emit Golden Titanium Underbody Sparks (high speed, curbs, hard braking, OR wall/car scrapes!)
     const speedKmhNow = Math.round(this.pSpeed * 3.6);
-    if (this.gameMode === 'f1' && !this.pAirborne && (speedKmhNow > 195 || (onCurbOrGrass && speedKmhNow > 120))) {
+    if (
+      this.gameMode === 'f1' &&
+      !this.pAirborne &&
+      (speedKmhNow > 195 || (onCurbOrGrass && speedKmhNow > 115) || wallImpactSpeed > 2.5)
+    ) {
       const sparkIntensity = Math.min(
         1,
-        Math.max(0, (speedKmhNow - 190) / 140) + (this.pNitroActive ? 0.45 : 0) + (onCurbOrGrass ? 0.35 : 0)
+        Math.max(0, (speedKmhNow - 190) / 140) +
+          (this.pNitroActive ? 0.45 : 0) +
+          (onCurbOrGrass ? 0.35 : 0) +
+          (wallImpactSpeed > 2.5 ? Math.min(0.95, wallImpactSpeed / 16) : 0)
       );
-      this.underbodySparks.emit(this.px, this.py, this.pz, this.pHeading, this.pSpeed, sparkIntensity, dt);
+      this.underbodySparks.emit(this.px, this.py, this.pz, this.pHeading, Math.max(25, this.pSpeed), sparkIntensity, dt);
     }
 
     // Exhaust backfire pops on throttle lift-off, hard braking, gear shifts, or Turbo release
@@ -4202,7 +4496,7 @@ export class RacingEngine {
       this.py,
       this.pz,
       this.pHeading,
-      this.pSteerAngle * 0.45,
+      this.pSteerAngle * 0.48,
       this.pWheelSpin,
       this.pBraking,
       this.pNitroActive,
@@ -4215,8 +4509,208 @@ export class RacingEngine {
 
   private stepOpponent(dt: number) {
     if (this.multiplayerGrid) {
+      const samples = this.circuit.samples;
+      const sampleLen = samples.length;
+      const safeRacingLatMax = TRACK_HALF_WIDTH - 2.3;
+
       for (const remote of this.remoteCars.values()) {
-        if (remote.lastTs > 0) {
+        if (remote.isAi) {
+          if (this.raceStarted && remote.lap <= this.totalLaps) {
+            // 1. Continuous nearest track sample for this AI car
+            const sIdx = this.findNearestSample(remote.x, remote.z, remote.sampleIdx);
+            remote.sampleIdx = sIdx;
+            const proj = this.computeContinuousTrackProjection(remote.x, remote.z, sIdx);
+
+            // 2. Predictive corner scanning (near, mid, far lookahead) for authentic F1 braking & racing line!
+            const nearS = samples[(sIdx + 5) % sampleLen];
+            const midS = samples[(sIdx + 12) % sampleLen];
+            const farS = samples[(sIdx + 22) % sampleLen];
+            const peakCurv = Math.max(
+              samples[sIdx].curvature,
+              nearS.curvature,
+              midS.curvature * 0.95,
+              farS.curvature * 0.82
+            );
+
+            // Racing-line lateral target: hug the inside apex of upcoming corners (+nx for right turns, -nx for left turns)
+            const cornerDir =
+              Math.abs(midS.signedCurvature) > 0.012
+                ? Math.sign(midS.signedCurvature)
+                : Math.abs(nearS.signedCurvature) > 0.01
+                  ? Math.sign(nearS.signedCurvature)
+                  : 0;
+            const apexWeight = THREE.MathUtils.clamp(
+              Math.max(nearS.curvature, midS.curvature) * 16,
+              0,
+              1
+            );
+            const racingLineLat =
+              cornerDir !== 0
+                ? cornerDir * (TRACK_HALF_WIDTH - 3.0) * apexWeight +
+                  remote.aiBaseLat * 0.25 * (1 - apexWeight)
+                : remote.aiBaseLat * 0.55;
+
+            // 3. Smart overtaking: detect slower cars directly ahead and shift smoothly to an open passing lane
+            let overtakeDesire = 0;
+            const checkBlock = (ox: number, oz: number, oSpeed: number) => {
+              const rx = ox - remote.x;
+              const rz = oz - remote.z;
+              const along = rx * proj.tx + rz * proj.tz;
+              if (along > 2.2 && along < 28) {
+                const across = rx * proj.nx + rz * proj.nz;
+                if (Math.abs(across) < 3.1 && oSpeed < remote.speed + 6) {
+                  // Pass on whichever side has more open asphalt space
+                  const otherLat = proj.lat + across;
+                  const passDir =
+                    otherLat > 2.5 ? -1 : otherLat < -2.5 ? 1 : across >= 0 ? -1 : 1;
+                  overtakeDesire += passDir * 3.6 * (1 - along / 28);
+                }
+              }
+            };
+            checkBlock(this.px, this.pz, this.pSpeed);
+            for (const other of this.remoteCars.values()) {
+              if (other === remote) continue;
+              checkBlock(other.x, other.z, other.speed);
+            }
+            remote.aiOvertakeOffset = THREE.MathUtils.damp(
+              remote.aiOvertakeOffset,
+              THREE.MathUtils.clamp(overtakeDesire, -4.6, 4.6),
+              4.2,
+              dt
+            );
+
+            const targetLat = THREE.MathUtils.clamp(
+              racingLineLat + remote.aiOvertakeOffset,
+              -safeRacingLatMax,
+              safeRacingLatMax
+            );
+
+            // 4. Pure-Pursuit Lookahead Waypoint along the racing line (scaled smoothly by speed)
+            const lookAheadSamples = Math.max(
+              4,
+              Math.min(11, Math.round(4 + (remote.speed / 85) * 6))
+            );
+            const wpSample = samples[(sIdx + lookAheadSamples) % sampleLen];
+            const wpX = wpSample.x + wpSample.nx * targetLat;
+            const wpZ = wpSample.z + wpSample.nz * targetLat;
+
+            // 5. Real F1 Vehicle Dynamics (heading = nose direction +Z, bicycle steering, lateral tire grip!)
+            const fx = Math.sin(remote.heading);
+            const fz = Math.cos(remote.heading);
+            const lx = Math.cos(remote.heading);
+            const lz = -Math.sin(remote.heading);
+
+            let forwardSpeed = remote.vx * fx + remote.vz * fz;
+            let lateralSpeed = remote.vx * lx + remote.vz * lz;
+
+            // Compute desired heading strictly toward lookahead waypoint (nose points along travel!)
+            const desiredHeading = Math.atan2(wpX - remote.x, wpZ - remote.z);
+            let angleErr = desiredHeading - remote.heading;
+            while (angleErr > Math.PI) angleErr -= Math.PI * 2;
+            while (angleErr < -Math.PI) angleErr += Math.PI * 2;
+
+            const desiredSteer = THREE.MathUtils.clamp(angleErr * 2.1, -1, 1);
+            remote.steer = THREE.MathUtils.damp(remote.steer, desiredSteer, 11, dt);
+
+            // Physics cornering speed limit: brake genuinely BEFORE sharp corners, fly down straights!
+            const paceWave = 1 + Math.sin(this.elapsedTime * 0.42 + remote.aiPhaseOffset) * 0.03;
+            const straightCap = 87 * remote.aiPaceFactor * paceWave;
+            const curvSpeed =
+              peakCurv > 0.008 ? Math.sqrt(128 / (peakCurv * 0.92)) * remote.aiPaceFactor : straightCap;
+            const targetSpeed = THREE.MathUtils.clamp(curvSpeed, 34, straightCap);
+
+            if (forwardSpeed < targetSpeed) {
+              const accel = 37 * remote.aiPaceFactor * (1 - Math.max(0, forwardSpeed / 108) * 0.46);
+              forwardSpeed = Math.min(targetSpeed, forwardSpeed + accel * dt);
+              remote.braking = false;
+            } else {
+              const brakeRate = forwardSpeed - targetSpeed > 8 ? 50 : 24;
+              forwardSpeed = Math.max(targetSpeed, forwardSpeed - brakeRate * dt);
+              remote.braking = forwardSpeed - targetSpeed > 4.5;
+            }
+
+            // Bicycle steering yaw rate (strictly 0 when stopped — NEVER spins in place!)
+            if (Math.abs(forwardSpeed) > 0.35) {
+              const steerGate = Math.min(1, Math.abs(forwardSpeed) / 9.0);
+              const yawRate = remote.steer * 2.35 * steerGate;
+              remote.heading += yawRate * dt;
+            }
+
+            // High-downforce F1 lateral tire friction (keeps car planted & nose-first, zero sideways crabbing!)
+            lateralSpeed = THREE.MathUtils.clamp(lateralSpeed * Math.exp(-13.5 * dt), -9, 9);
+
+            const nfx = Math.sin(remote.heading);
+            const nfz = Math.cos(remote.heading);
+            const nlx = Math.cos(remote.heading);
+            const nlz = -Math.sin(remote.heading);
+            remote.vx = nfx * forwardSpeed + nlx * lateralSpeed;
+            remote.vz = nfz * forwardSpeed + nlz * lateralSpeed;
+            remote.x += remote.vx * dt;
+            remote.y = 0.06;
+            remote.z += remote.vz * dt;
+
+            // 6. Solid Guard-Rail Wall Collision for every AI car (NEVER leaves the track!)
+            const postIdx = this.findNearestSample(remote.x, remote.z, remote.sampleIdx);
+            remote.sampleIdx = postIdx;
+            const aiWall = this.resolveSolidTrackWallCollision(
+              remote.x,
+              remote.z,
+              remote.vx,
+              remote.vz,
+              remote.heading,
+              postIdx,
+              false
+            );
+            if (aiWall.hit) {
+              remote.x = aiWall.x;
+              remote.z = aiWall.z;
+              remote.vx = aiWall.vx;
+              remote.vz = aiWall.vz;
+              remote.heading = aiWall.heading;
+              if (aiWall.impactSpeed > 4) {
+                this.underbodySparks.emit(
+                  remote.x,
+                  remote.y,
+                  remote.z,
+                  remote.heading,
+                  Math.max(22, remote.speed),
+                  Math.min(0.85, aiWall.impactSpeed / 18),
+                  dt
+                );
+              }
+            }
+
+            remote.speed = Math.hypot(remote.vx, remote.vz);
+            remote.drs = !remote.braking && peakCurv < 0.014 && remote.speed > 64;
+            remote.nitro = remote.drs && paceWave > 1.008;
+
+            // Continuous lap & progress tracking for AI
+            const postProj = this.computeContinuousTrackProjection(remote.x, remote.z, postIdx);
+            const currT = postProj.t;
+            if (remote.aiPrevT > 0.85 && currT < 0.15) {
+              if (!remote.aiCrossedStart) {
+                remote.aiCrossedStart = true;
+              } else {
+                remote.lap += 1;
+              }
+            }
+            remote.aiPrevT = currT;
+            remote.aiT = currT;
+            remote.aiLat = postProj.lat;
+            const lapFrac = !remote.aiCrossedStart && currT > 0.8 ? currT - 1 : currT;
+            remote.progress = Math.min(this.totalLaps, Math.max(0, remote.lap - 1 + lapFrac));
+          } else if (this.raceStarted && remote.lap > this.totalLaps) {
+            // Smooth cool-down stop after checkered flag
+            remote.vx *= Math.exp(-2.4 * dt);
+            remote.vz *= Math.exp(-2.4 * dt);
+            remote.x += remote.vx * dt;
+            remote.z += remote.vz * dt;
+            remote.speed = Math.hypot(remote.vx, remote.vz);
+            remote.braking = remote.speed > 3;
+            remote.nitro = false;
+            remote.drs = false;
+          }
+        } else if (remote.lastTs > 0) {
           remote.targetX += remote.vx * dt * 0.45;
           remote.targetZ += remote.vz * dt * 0.45;
           remote.x = THREE.MathUtils.damp(remote.x, remote.targetX, 13, dt);
@@ -4228,7 +4722,42 @@ export class RacingEngine {
           while (diff < -Math.PI) diff += Math.PI * 2;
           remote.heading += diff * Math.min(1, dt * 13);
         }
+      }
 
+      // Pairwise solid AI-to-AI separation so AI cars NEVER overlap or stack
+      if (this.raceStarted) {
+        const aiList = Array.from(this.remoteCars.values()).filter((r) => r.isAi);
+        const minAiSep = 2.55;
+        for (let i = 0; i < aiList.length; i++) {
+          for (let j = i + 1; j < aiList.length; j++) {
+            const a = aiList[i];
+            const b = aiList[j];
+            const dx = a.x - b.x;
+            const dz = a.z - b.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist > 0.01 && dist < minAiSep) {
+              const ux = dx / dist;
+              const uz = dz / dist;
+              const push = (minAiSep - dist) * 0.5;
+              a.x += ux * push;
+              a.z += uz * push;
+              b.x -= ux * push;
+              b.z -= uz * push;
+              const relVn = (a.vx - b.vx) * ux + (a.vz - b.vz) * uz;
+              if (relVn < 0) {
+                const imp = Math.min(8, -relVn * 0.5 + 1.2);
+                a.vx += ux * imp;
+                a.vz += uz * imp;
+                b.vx -= ux * imp;
+                b.vz -= uz * imp;
+              }
+            }
+          }
+        }
+      }
+
+      // Sync all remote/AI 3D rigs after physics + collision resolution
+      for (const remote of this.remoteCars.values()) {
         remote.wheelSpin += (remote.speed / 0.41) * dt;
         this.syncCarRig(
           remote.rig,
@@ -4236,12 +4765,12 @@ export class RacingEngine {
           remote.y,
           remote.z,
           remote.heading,
-          remote.steer * 0.42,
+          remote.steer * 0.46,
           remote.wheelSpin,
           remote.braking,
           remote.nitro,
-          0,
-          0,
+          -remote.steer * Math.min(1, remote.speed / 50) * 0.04,
+          remote.braking ? 0.03 : -0.015,
           false,
           remote.drs
         );
@@ -4384,19 +4913,33 @@ export class RacingEngine {
     const fz = Math.cos(this.pHeading);
 
     const speedRatio = Math.min(1.25, this.pSpeed / 82);
-    // Low, aggressive Underground Drift chase cam with dynamic pull-back and NOS warp
-    const camDist = 6.55 + speedRatio * 1.15 - (this.pNitroActive ? 0.52 : 0);
-    const camHeight = 2.38 + speedRatio * 0.24 + this.py * 0.88;
 
-    this._camDesired.set(this.px - fx * camDist, camHeight, this.pz - fz * camDist);
+    if (this.cameraMode === 'topdown') {
+      // Crisp overhead top-down F1 camera showing full aerodynamic silhouettes, steering tires & racing lines
+      const lookAhead = 6 + speedRatio * 9;
+      const height = 30 + speedRatio * 8;
+      this._camDesired.set(this.px - fx * 6.5, height, this.pz - fz * 6.5);
+      this._camLookTarget.set(this.px + fx * lookAhead, 0.35, this.pz + fz * lookAhead);
+    } else if (this.cameraMode === 'tvpod') {
+      // Official F1 broadcast T-Cam mounted above the roll hoop looking over halo & tapered nose
+      this._camDesired.set(this.px - fx * 0.42, 1.62 + this.py, this.pz - fz * 0.42);
+      this._camLookTarget.set(this.px + fx * 22, 0.95 + this.py, this.pz + fz * 22);
+    } else {
+      // Low, responsive F1 chase cam with dynamic pull-back and ERS warp
+      const camDist = 6.75 + speedRatio * 1.15 - (this.pNitroActive ? 0.5 : 0);
+      const camHeight = 2.55 + speedRatio * 0.28 + this.py * 0.88;
+      this._camDesired.set(this.px - fx * camDist, camHeight, this.pz - fz * camDist);
+      this._camLookTarget.set(this.px + fx * 13, 1.15 + this.py * 0.75, this.pz + fz * 13);
+    }
 
-    // High-speed & NOS turbo chassis vibration
+    // High-speed & ERS turbo chassis vibration
+    const vibScale = this.cameraMode === 'topdown' ? 0.25 : 1;
     const highSpeedVib =
-      this.pNitroActive
-        ? 0.072
+      (this.pNitroActive
+        ? 0.068
         : speedRatio > 0.78
-          ? (speedRatio - 0.78) * 0.095
-          : 0;
+          ? (speedRatio - 0.78) * 0.085
+          : 0) * vibScale;
     if (highSpeedVib > 0.002) {
       this._camDesired.x += Math.sin(this.elapsedTime * 56) * highSpeedVib;
       this._camDesired.y += Math.cos(this.elapsedTime * 72) * highSpeedVib * 0.75;
@@ -4408,35 +4951,41 @@ export class RacingEngine {
       this.shakeIntensity = THREE.MathUtils.damp(this.shakeIntensity, 0, 8, dt);
     }
 
-    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, this._camDesired.x, 9.5, dt);
-    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this._camDesired.y, 9.5, dt);
-    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, this._camDesired.z, 9.5, dt);
+    const posDamp = this.cameraMode === 'tvpod' ? 28 : this.cameraMode === 'topdown' ? 7.5 : 9.5;
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, this._camDesired.x, posDamp, dt);
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this._camDesired.y, posDamp, dt);
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, this._camDesired.z, posDamp, dt);
 
-    // Dramatic Underground NOS FOV widening (62° idle -> 73° top cruise -> 88° Extreme NOS Turbo Warp!)
-    const targetFov = this.pNitroActive ? 88 : 62 + Math.min(1, speedRatio) * 11;
+    const targetFov =
+      this.cameraMode === 'topdown'
+        ? 54 + Math.min(1, speedRatio) * 5
+        : this.pNitroActive
+          ? 86
+          : 62 + Math.min(1, speedRatio) * 11;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7.2, dt);
       this.camera.updateProjectionMatrix();
     }
 
-    // Drive real-time GPU Radial Motion Blur intensity (ramps strongly during NOS & extreme speeds)
-    const targetBlur = this.pNitroActive
-      ? 0.85
-      : speedRatio > 0.72
-        ? (speedRatio - 0.72) * 0.55
-        : 0;
+    const targetBlur =
+      this.cameraMode === 'topdown'
+        ? 0
+        : this.pNitroActive
+          ? 0.78
+          : speedRatio > 0.74
+            ? (speedRatio - 0.74) * 0.5
+            : 0;
     this.pMotionBlur = THREE.MathUtils.damp(this.pMotionBlur, targetBlur, 6.5, dt);
     if (this.motionBlurPass) {
       this.motionBlurPass.uniforms['uStrength'].value = this.pMotionBlur;
     }
 
-    this._camLookTarget.set(this.px + fx * 12.5, 1.2 + this.py * 0.75, this.pz + fz * 12.5);
-    this._camCurrentLook.x = THREE.MathUtils.damp(this._camCurrentLook.x, this._camLookTarget.x, 13, dt);
-    this._camCurrentLook.y = THREE.MathUtils.damp(this._camCurrentLook.y, this._camLookTarget.y, 13, dt);
-    this._camCurrentLook.z = THREE.MathUtils.damp(this._camCurrentLook.z, this._camLookTarget.z, 13, dt);
+    const lookDamp = this.cameraMode === 'tvpod' ? 28 : 13;
+    this._camCurrentLook.x = THREE.MathUtils.damp(this._camCurrentLook.x, this._camLookTarget.x, lookDamp, dt);
+    this._camCurrentLook.y = THREE.MathUtils.damp(this._camCurrentLook.y, this._camLookTarget.y, lookDamp, dt);
+    this._camCurrentLook.z = THREE.MathUtils.damp(this._camCurrentLook.z, this._camLookTarget.z, lookDamp, dt);
     this.camera.lookAt(this._camCurrentLook);
 
-    // Keep moonlit directional shadow frustum centered near player JDM car
     if (!this.isSoftwareGl) {
       this.sunLight.position.set(this.px + 75, 110, this.pz + 60);
       this.sunLight.target.position.set(this.px, this.py, this.pz);
@@ -4487,8 +5036,13 @@ export class RacingEngine {
       tex.offset.y = (tex.offset.y - dt * 1.45) % 1;
     }
 
-    this.stepPlayerPhysics(dt);
-    this.stepOpponent(dt);
+    // Fixed-max physics sub-stepping guarantees bulletproof high-speed wall & car-to-car collisions
+    const subSteps = dt > 0.022 ? 2 : 1;
+    const subDt = dt / subSteps;
+    for (let s = 0; s < subSteps; s++) {
+      this.stepPlayerPhysics(subDt);
+      this.stepOpponent(subDt);
+    }
     this.tireSmoke.update(dt);
     this.underbodySparks.update(dt);
     if (this.starterReferee) {
@@ -4537,7 +5091,7 @@ export class RacingEngine {
         ts: nowEpoch,
       });
 
-      if (this.callbacks.onCarMoveSend && this.localGridConfig) {
+      if (!this.soloAiOpponent && this.callbacks.onCarMoveSend && this.localGridConfig) {
         this.callbacks.onCarMoveSend({
           user_id: this.localGridConfig.userId,
           x: Number(this.px.toFixed(2)),
@@ -4596,6 +5150,7 @@ export class RacingEngine {
             hexColor: this.localGridConfig.hexColor,
             x: this.px,
             z: this.pz,
+            heading: this.pHeading,
             lap: Math.min(this.totalLaps, this.pLap),
             progress: this.pTotalProgress,
             isLocal: true,
@@ -4610,6 +5165,7 @@ export class RacingEngine {
             hexColor: r.config.hexColor,
             x: r.x,
             z: r.z,
+            heading: r.heading,
             lap: Math.min(this.totalLaps, r.lap),
             progress: r.progress,
             isLocal: false,

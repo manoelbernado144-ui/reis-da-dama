@@ -9,7 +9,14 @@ export interface F1TeamLivery {
   underglowColor: number;
 }
 
+export const F1_MIN_PLAYERS = 2;
 export const F1_MAX_PLAYERS = 8;
+export const F1_CAR_COUNT_OPTIONS = [2, 3, 4, 5, 6, 7, 8] as const;
+
+export function clampF1CarCount(count: number | null | undefined): number {
+  const n = typeof count === 'number' && Number.isFinite(count) ? Math.round(count) : F1_MAX_PLAYERS;
+  return Math.max(F1_MIN_PLAYERS, Math.min(F1_MAX_PLAYERS, n));
+}
 
 export const F1_TEAMS: F1TeamLivery[] = [
   {
@@ -94,6 +101,10 @@ export const F1_TEAMS: F1TeamLivery[] = [
   },
 ];
 
+export function getActiveF1Teams(carCount: number): F1TeamLivery[] {
+  return F1_TEAMS.slice(0, clampF1CarCount(carCount));
+}
+
 export function getF1TeamById(id: string | null | undefined): F1TeamLivery {
   if (!id) return F1_TEAMS[0];
   const normalized = id.trim().toLowerCase();
@@ -107,11 +118,15 @@ export function getF1TeamById(id: string | null | undefined): F1TeamLivery {
   );
 }
 
-export function pickFirstAvailableF1TeamId(takenColorIds: Iterable<string>): string {
+export function pickFirstAvailableF1TeamId(
+  takenColorIds: Iterable<string>,
+  maxCars: number = F1_MAX_PLAYERS,
+): string {
+  const pool = getActiveF1Teams(maxCars);
   const taken = new Set<string>();
   for (const raw of takenColorIds) {
     taken.add(getF1TeamById(raw).id);
   }
-  const free = F1_TEAMS.find((t) => !taken.has(t.id));
-  return free ? free.id : F1_TEAMS[0].id;
+  const free = pool.find((t) => !taken.has(t.id));
+  return free ? free.id : pool[0].id;
 }

@@ -1802,77 +1802,96 @@ export function createFerrariF1CarRig(
   }
 
   // 2. Central Monocoque Chassis & Sculpted Tapered F1 Nose Cone (Nose points +Z, Total length ~5.05m)
-  const monocoque = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.44, 2.45), paintMat);
+  const monocoque = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.44, 2.48), paintMat);
   monocoque.position.set(0, 0.46, 0.28);
   setShadow(monocoque);
   proceduralBodyHolder.add(monocoque);
 
-  const noseMid = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.28, 1.35), paintMat);
+  const noseMid = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.27, 1.38), paintMat);
   noseMid.position.set(0, 0.39, 1.68);
   noseMid.rotation.x = 0.09;
   setShadow(noseMid);
   proceduralBodyHolder.add(noseMid);
 
-  const noseTip = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.16, 0.72), paintMat);
-  noseTip.position.set(0, 0.29, 2.38);
+  const noseTip = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.14, 0.78), paintMat);
+  noseTip.position.set(0, 0.28, 2.4);
   noseTip.rotation.x = 0.12;
   setShadow(noseTip);
   proceduralBodyHolder.add(noseTip);
 
-  // Ferrari Yellow/White Nose Stripe Accent
-  const noseStripe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 1.55), accentMat);
-  noseStripe.position.set(0, 0.56, 1.48);
+  // High-contrast Center Nose Racing Stripe & Pitot Sensor Mast (reads sharply from top-down!)
+  const noseStripe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.045, 1.72), accentMat);
+  noseStripe.position.set(0, 0.56, 1.54);
   noseStripe.rotation.x = 0.09;
   proceduralBodyHolder.add(noseStripe);
 
-  // 3. Multi-Element F1 Carbon Front Wing + Vertical Endplates
-  const frontWingMain = new THREE.Mesh(new THREE.BoxGeometry(2.02, 0.06, 0.46), carbonMat);
+  const noseTipAccent = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.04, 0.42), accentMat);
+  noseTipAccent.position.set(0, 0.35, 2.54);
+  noseTipAccent.rotation.x = 0.12;
+  proceduralBodyHolder.add(noseTipAccent);
+
+  // 3. Multi-Element Swept F1 Carbon Front Wing + Colored Upper Flaps + Vertical Endplates
+  const frontWingMain = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.06, 0.48), carbonMat);
   frontWingMain.position.set(0, 0.18, 2.48);
   setShadow(frontWingMain);
   proceduralBodyHolder.add(frontWingMain);
 
-  const frontWingFlap = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.05, 0.28), paintMat);
-  frontWingFlap.position.set(0, 0.24, 2.32);
+  const frontWingFlap = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.055, 0.3), paintMat);
+  frontWingFlap.position.set(0, 0.24, 2.31);
   frontWingFlap.rotation.x = 0.26;
   proceduralBodyHolder.add(frontWingFlap);
 
+  const frontWingTrim = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.035, 0.12), accentMat);
+  frontWingTrim.position.set(0, 0.28, 2.2);
+  frontWingTrim.rotation.x = 0.26;
+  proceduralBodyHolder.add(frontWingTrim);
+
   for (const side of [-1, 1]) {
-    const fwEndplate = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.32, 0.58), paintMat);
-    fwEndplate.position.set(side * 1.02, 0.29, 2.42);
+    const fwEndplate = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.34, 0.62), paintMat);
+    fwEndplate.position.set(side * 1.07, 0.29, 2.42);
     proceduralBodyHolder.add(fwEndplate);
 
-    const fwPylon = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.18, 0.24), carbonMat);
+    const fwPylon = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.18, 0.26), carbonMat);
     fwPylon.position.set(side * 0.15, 0.24, 2.35);
     proceduralBodyHolder.add(fwPylon);
   }
 
-  // 4. Sculpted Aerodynamic Sidepods with Undercut Radiator Intakes
+  // 4. Sculpted Aerodynamic Sidepods with Undercut Radiator Intakes & Top Cooling Louvers
   for (const side of [-1, 1]) {
-    const sidepod = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.42, 1.98), paintMat);
-    sidepod.position.set(side * 0.62, 0.47, -0.22);
+    const sidepod = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.42, 2.02), paintMat);
+    sidepod.position.set(side * 0.64, 0.47, -0.22);
     setShadow(sidepod);
     proceduralBodyHolder.add(sidepod);
 
-    const intakeDark = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.24, 0.16), carbonMat);
-    intakeDark.position.set(side * 0.62, 0.52, 0.74);
+    const intakeDark = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.24, 0.18), carbonMat);
+    intakeDark.position.set(side * 0.64, 0.52, 0.76);
     proceduralBodyHolder.add(intakeDark);
 
-    const podStripe = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.09, 1.86), accentMat);
-    podStripe.position.set(side * 0.91, 0.53, -0.22);
+    // Top-visible Carbon Cooling Louver Vent Panel (crisp top-down F1 detail)
+    const coolingPanel = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.03, 1.08), carbonMat);
+    coolingPanel.position.set(side * 0.63, 0.69, -0.34);
+    proceduralBodyHolder.add(coolingPanel);
+
+    const podStripe = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.09, 1.88), accentMat);
+    podStripe.position.set(side * 0.94, 0.54, -0.22);
     proceduralBodyHolder.add(podStripe);
 
+    const podTopAccent = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.03, 1.55), accentMat);
+    podTopAccent.position.set(side * 0.84, 0.69, -0.18);
+    proceduralBodyHolder.add(podTopAccent);
+
     // Tapered rear engine coke-bottle bodywork
-    const cokeBottle = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.36, 1.15), paintMat);
+    const cokeBottle = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.36, 1.18), paintMat);
     cokeBottle.position.set(side * 0.42, 0.45, -1.48);
     cokeBottle.rotation.y = side * -0.18;
     proceduralBodyHolder.add(cokeBottle);
 
     // Aerodynamic F1 side mirrors
-    const mirrorArm = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.04, 0.06), carbonMat);
-    mirrorArm.position.set(side * 0.52, 0.74, 0.55);
+    const mirrorArm = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.06), carbonMat);
+    mirrorArm.position.set(side * 0.54, 0.74, 0.55);
     proceduralBodyHolder.add(mirrorArm);
-    const mirrorPod = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.09, 0.12), paintMat);
-    mirrorPod.position.set(side * 0.66, 0.76, 0.53);
+    const mirrorPod = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.09, 0.13), paintMat);
+    mirrorPod.position.set(side * 0.68, 0.76, 0.53);
     proceduralBodyHolder.add(mirrorPod);
   }
 
@@ -2077,27 +2096,40 @@ export function createFerrariF1CarRig(
   }
 
   const wheelPositions: Array<{ x: number; z: number; isFront: boolean; side: number; width: number }> = [
-    { x: 0.96, z: 1.56, isFront: true, side: 1, width: 0.36 },
-    { x: -0.96, z: 1.56, isFront: true, side: -1, width: 0.36 },
-    { x: 0.98, z: -1.56, isFront: false, side: 1, width: 0.46 },
-    { x: -0.98, z: -1.56, isFront: false, side: -1, width: 0.46 },
+    { x: 0.99, z: 1.58, isFront: true, side: 1, width: 0.42 },
+    { x: -0.99, z: 1.58, isFront: true, side: -1, width: 0.42 },
+    { x: 1.01, z: -1.56, isFront: false, side: 1, width: 0.52 },
+    { x: -1.01, z: -1.56, isFront: false, side: -1, width: 0.52 },
   ];
 
   const frontWheelPivots: THREE.Group[] = [];
   const wheelMeshes: THREE.Group[] = [];
 
-  const pirelliRingGeo = new THREE.TorusGeometry(0.285, 0.017, 8, 28);
+  const pirelliRingGeo = new THREE.TorusGeometry(0.295, 0.02, 8, 28);
   pirelliRingGeo.rotateY(Math.PI / 2);
+
+  const brakeDiscMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    metalness: 0.85,
+    roughness: 0.25,
+  });
 
   for (const wp of wheelPositions) {
     const pivot = new THREE.Group();
-    pivot.position.set(wp.x, 0.37, wp.z);
+    pivot.position.set(wp.x, 0.38, wp.z);
     proceduralBodyHolder.add(pivot);
+
+    // Carbon-ceramic inner brake rotor/duct visible when front tires steer
+    const rotorGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.06, 14);
+    rotorGeo.rotateZ(Math.PI / 2);
+    const rotor = new THREE.Mesh(rotorGeo, brakeDiscMat);
+    rotor.position.x = -wp.side * (wp.width * 0.48);
+    pivot.add(rotor);
 
     const spinGroup = new THREE.Group();
     pivot.add(spinGroup);
 
-    const tGeo = new THREE.CylinderGeometry(0.37, 0.37, wp.width, 22);
+    const tGeo = new THREE.CylinderGeometry(0.38, 0.38, wp.width, 22);
     tGeo.rotateZ(Math.PI / 2);
     const tire = new THREE.Mesh(tGeo, tireMat);
     setShadow(tire);
@@ -2108,7 +2140,7 @@ export function createFerrariF1CarRig(
     const rim = new THREE.Mesh(rGeo, rimMat);
     spinGroup.add(rim);
 
-    // Signature Pirelli P-Zero Colored Sidewall Ring
+    // Signature Pirelli P-Zero Colored Sidewall Ring (outer + inner tread highlight)
     const ring = new THREE.Mesh(pirelliRingGeo, pirelliStripeMat);
     ring.position.x = wp.side * (wp.width * 0.5 + 0.005);
     spinGroup.add(ring);
