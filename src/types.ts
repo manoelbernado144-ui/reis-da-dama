@@ -12,7 +12,8 @@ export type PlayMode =
   | 'f1'
   | 'downhill'
   | 'domino'
-  | 'truco';
+  | 'truco'
+  | 'ww2_fps';
 
 export type OnlineGameType = 'dama' | 'velha' | 'xadrez' | 'corrida' | 'downhill' | 'domino' | 'truco';
 

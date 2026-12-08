@@ -42,6 +42,7 @@ import {
   WHATSAPP_SUPPORT_URL,
   WhatsAppIcon,
 } from './components/WhatsAppSupport';
+import { WW2FpsGame } from './components/WW2FpsGame';
 import { XadrezGame } from './components/XadrezGame';
 import { playPaymentApprovedSound } from './lib/audio';
 import { CurrencyProvider, useCurrency } from './lib/currency';
@@ -153,6 +154,7 @@ const MODE_F1_GP_IMG = '/src/assets/images/mode_f1_gp_1796468219175.jpg';
 const MODE_DOWNHILL_IMG = '/src/assets/images/mode_downhill_3d_1796263755901.jpg';
 const MODE_DOMINO_IMG = '/src/assets/images/mode_domino_table_1796302359935.jpg';
 const MODE_TRUCO_IMG = '/src/assets/images/mode_truco_table_1796307604458.jpg';
+const MODE_WW2_FPS_IMG = '/src/assets/images/ww2_fps_battlefield_cover_1796702735121.jpg';
 const CREST_IMG = '/src/assets/images/crest_reis_dama_1795994181132.jpg';
 
 function isPathAdmin(): boolean {
@@ -253,7 +255,10 @@ const AppShell: React.FC<AppShellProps> = ({
   const [isRacingFullscreen, setIsRacingFullscreen] = useState(false);
 
   useEffect(() => {
-    if (activeTab !== 'jogar' || (playMode !== 'corrida' && playMode !== 'f1')) {
+    if (
+      activeTab !== 'jogar' ||
+      (playMode !== 'corrida' && playMode !== 'f1' && playMode !== 'ww2_fps')
+    ) {
       setIsRacingFullscreen(false);
     }
   }, [activeTab, playMode]);
@@ -342,6 +347,15 @@ const AppShell: React.FC<AppShellProps> = ({
     desc: string;
     cta: string;
   }> = [
+    {
+      key: 'ww2_fps',
+      imgKey: 'm13',
+      imgSrc: MODE_WW2_FPS_IMG,
+      badge: 'FPS 3D · 1P Campanha & 2P Tela Dividida',
+      title: 'Frontline 1944 · FPS 3D',
+      desc: 'Tiro em primeira pessoa 3D estilo Medal of Honor na Normandia com PBR, mira de ferro, IA tática, Gamepad e modo 2 jogadores (P1/P2).',
+      cta: 'Jogar Frontline 1944',
+    },
     {
       key: 'dama',
       imgKey: 'm3',
@@ -1055,6 +1069,17 @@ const AppShell: React.FC<AppShellProps> = ({
                   )
                 }
                 onRefreshUser={refreshUser}
+              />
+            )}
+
+            {playMode === 'ww2_fps' && (
+              <WW2FpsGame
+                key="ww2-fps-3d"
+                onArenaActiveChange={setIsRacingFullscreen}
+                onBack={() => {
+                  setPendingRoomAction(null);
+                  setPlayMode('hub');
+                }}
               />
             )}
 
