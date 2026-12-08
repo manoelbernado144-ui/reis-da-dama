@@ -66,9 +66,13 @@ export const StakeSelector: React.FC<StakeSelectorProps> = ({
 
   const hasBalance = Boolean(user && user.balanceCents >= selectedStakeCents);
   const minPrimaryLabel =
-    minInfo.currency === 'USD'
+    presets[0]?.primaryLabel ??
+    (minInfo.currency === 'USD'
       ? formatUsdFromCents(minInfo.nativeMinCents)
-      : formatBrlFromCents(minInfo.nativeMinCents);
+      : formatBrlFromCents(minInfo.nativeMinCents));
+  const minSecondaryLabel =
+    presets[0]?.secondaryLabel ??
+    formatDualGlobalCents(minInfo.canonicalBrlMinCents, currency, exchangeRate).secondary;
 
   return (
     <div className="rounded-xl border border-zinc-800 bg-[#0D0D0F] p-5">
@@ -84,7 +88,7 @@ export const StakeSelector: React.FC<StakeSelectorProps> = ({
             </span>
           </div>
           <p className="mt-0.5 text-xs text-zinc-400">
-            {t('stake.minDesc', { min: minPrimaryLabel })}
+            {t('stake.minDesc', { min: minPrimaryLabel, minConverted: minSecondaryLabel })}
           </p>
         </div>
         {user && (

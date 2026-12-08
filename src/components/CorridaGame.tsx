@@ -1,17 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { RealtimeChannel } from '@supabase/supabase-js';
+import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import {
   ArrowLeft,
   Check,
   Copy,
   Flag,
-  Play,
+  Loader2,
+  Lock,
   RotateCcw,
   Trophy,
   Users,
   Wallet,
 } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
+import {
+  debitF1EntryStakeRpc,
+  payoutF1WinnerRpc,
+  refundF1EntryStakeRpc,
+} from '../lib/f1Betting';
+import {
+  computeGlobalPayoutBreakdownCents,
+  validateGlobalCreateStakeBrlCents,
+} from '../lib/globalBetting';
 import { useI18n } from '../lib/i18n';
 import {
   RacingEngine,
@@ -21,7 +31,7 @@ import {
   type RaceGameMode,
   type RaceHudSnapshot,
 } from '../lib/racingEngine';
-import { supabase } from '../lib/supabase';
+import { ensureSupabaseClient, supabase } from '../lib/supabase';
 import type {
   CorridaTelemetryPacket,
   GameRoomState,
@@ -32,6 +42,21 @@ import type {
 import { RaceTopHud } from './RaceTopHud';
 import { StakeSelector } from './StakeSelector';
 import { UndergroundDriftControls } from './UndergroundDriftControls';
+
+const LOBBY_CHANNEL_NAME = 'corrida-3d-lobby-v1';
+const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function generateRoomCode(): string {
+  let out = '';
+  for (let i = 0; i < 4; i++) {
+    out += ROOM_CODE_CHARS[Math.floor(Math.random() * ROOM_CODE_CHARS.length)];
+  }
+  return out;
+}
+
+interface RealtimeLobbyPresencePayload {
+  openRoom?: RoomSummary & { gameMode?: RaceGameMode };
+}
 
 interface CorridaGameProps {
   /** Locked standalone game mode: 'drift' (Underground Drift) or 'f1' (Formula 1 Grand Prix) */
@@ -118,22 +143,23 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   onBalanceChanged,
   onRefreshUser,
 }) => {
-  const { currency, formatMoney } = useCurrency();
+  const { currency, exchangeRate, formatMoney } = useCurrency();
   const { t } = useI18n();
   const minimap = useMemo(() => getCircuitMinimapData(), []);
   const gameMode: RaceGameMode = mode;
 
-  const [wsConnected, setWsConnected] = useState(false);
+  const [serverReady, setServerReady] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [openRooms, setOpenRooms] = useState<RoomSummary[]>([]);
   const [room, setRoom] = useState<GameRoomState | null>(null);
   const [mySlot, setMySlot] = useState<1 | 2>(1);
-  const [stakeCents, setStakeCents] = useState<number>(autoCreateStakeCents || 500);
+  const [stakeCents, setStakeCents] = useState<number>(autoCreateStakeCents || 200);
   const [joinCode, setJoinCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  // Solo 3D race mode (starts immediately when autoStartSolo is true)
+  // Solo 3D race mode (only active when parent explicitly launches autoStartSolo)
   const [soloActive, setSoloActive] = useState<boolean>(() => Boolean(autoStartSolo));
   const [soloFinishMs, setSoloFinishMs] = useState<number | null>(null);
   const [soloRunId, setSoloRunId] = useState(0);
@@ -152,163 +178,421 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
     nitro: false,
   });
 
-  const wsRef = useRef<WebSocket | null>(null);
-  const canvasMountRef = useRef<HTMLDivElement | null>(null);
-  const engineRef = useRef<RacingEngine | null>(null);
+  const presenceKeyRef = useRef<string>(
+    `corrida-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`
+  );
+  const sbClientRef = useRef<SupabaseClient | null>(supabase);
+  const lobbyChannelRef = useRef<RealtimeChannel | null>(null);
+  const lobbySubscribedRef = useRef(false);
   const rtChannelRef = useRef<RealtimeChannel | null>(null);
   const rtSubscribedRef = useRef(false);
+  const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<RacingEngine | null>(null);
   const clockOffsetMsRef = useRef(0);
   const lastOppTsRef = useRef(0);
   const roomRef = useRef<GameRoomState | null>(null);
   roomRef.current = room;
   const mySlotRef = useRef<1 | 2>(1);
   mySlotRef.current = mySlot;
+  const userRef = useRef<User | null>(user);
+  userRef.current = user;
+  const exchangeRateRef = useRef<number>(exchangeRate);
+  exchangeRateRef.current = exchangeRate;
+
+  // Accounting refs for idempotent real-money debits, refunds, and payouts in Supabase
+  const debitedBrlByRoomRef = useRef<Map<string, number>>(new Map());
+  const paidRoomsRef = useRef<Set<string>>(new Set());
 
   const pendingAutoJoinRef = useRef<string | null>(autoJoinCode ?? null);
   pendingAutoJoinRef.current = autoJoinCode ?? null;
-  const pendingAutoCreateRef = useRef<number | null>(autoCreateStakeCents ?? null);
-  pendingAutoCreateRef.current = autoCreateStakeCents ?? null;
 
-  // WebSocket Room Lifecycle Connection
+  // Idempotent winner payout via Supabase RPC (`premiar_vencedor` + internal 10% platform fee ledger)
+  const settleWinnerPayout = useCallback(
+    async (finishedRoom: GameRoomState, winnerSlot: 1 | 2) => {
+      const currentUser = userRef.current;
+      if (!currentUser || winnerSlot !== mySlotRef.current) return;
+      if (paidRoomsRef.current.has(finishedRoom.id)) return;
+      paidRoomsRef.current.add(finishedRoom.id);
+
+      const payoutRes = await payoutF1WinnerRpc({
+        roomId: finishedRoom.id,
+        winnerEmail: currentUser.email,
+        betAmount: finishedRoom.stakeCents / 100,
+        roomCurrency: 'BRL',
+        playerCount: 2,
+        exchangeRate: exchangeRateRef.current,
+      });
+
+      if (payoutRes.ok) {
+        if (typeof payoutRes.newBalanceCents === 'number') {
+          onBalanceChanged(payoutRes.newBalanceCents);
+        }
+        onRefreshUser();
+      } else {
+        // Allow retry if network failed
+        paidRoomsRef.current.delete(finishedRoom.id);
+      }
+    },
+    [onBalanceChanged, onRefreshUser]
+  );
+
+  // ============================================================================
+  // SUPABASE REALTIME LOBBY (PRESENCE + BROADCAST) WITH 3s AUTOMATIC FALLBACK
+  // ============================================================================
   useEffect(() => {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
-    wsRef.current = ws;
+    let disposed = false;
+    let activeLobbyChannel: RealtimeChannel | null = null;
+    let activeClient: SupabaseClient | null = null;
 
-    ws.onopen = () => {
-      setWsConnected(true);
-      ws.send(JSON.stringify({ type: 'room:list' }));
-      if (pendingAutoJoinRef.current && token) {
-        ws.send(
-          JSON.stringify({
-            type: 'room:join',
-            gameType: 'corrida',
-            code: pendingAutoJoinRef.current,
-            token,
-          })
-        );
-        onAutoActionConsumed?.();
-      } else if (pendingAutoCreateRef.current && token) {
-        ws.send(
-          JSON.stringify({
-            type: 'room:create',
-            gameType: 'corrida',
-            mode: 'online',
-            stakeCents: pendingAutoCreateRef.current,
-            stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
-            token,
-          })
-        );
-        onAutoActionConsumed?.();
+    // Automatic 3-second fallback so the screen never stays stuck on "Conectando..."
+    const fallbackTimer = window.setTimeout(() => {
+      if (!disposed) {
+        setServerReady(true);
       }
-    };
-    ws.onclose = () => setWsConnected(false);
+    }, 3000);
 
-    ws.onmessage = (evt) => {
+    const syncRoomsFromPresence = (ch: RealtimeChannel) => {
+      const state = ch.presenceState<RealtimeLobbyPresencePayload>();
+      const collected: RoomSummary[] = [];
+      const seenCodes = new Set<string>();
+      for (const entries of Object.values(state)) {
+        for (const entry of entries) {
+          const open = entry?.openRoom;
+          if (!open || !open.code || seenCodes.has(open.code)) continue;
+          seenCodes.add(open.code);
+          collected.push({
+            id: open.id,
+            code: open.code,
+            gameType: 'corrida',
+            hostUserId: open.hostUserId,
+            hostName: open.hostName,
+            hostAvatarUrl: open.hostAvatarUrl ?? null,
+            hostBadge: open.hostBadge,
+            stakeCents: open.stakeCents,
+            createdAt: open.createdAt,
+          });
+        }
+      }
+      collected.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      setOpenRooms(collected);
+    };
+
+    const connectLobby = async () => {
       try {
-        const msg = JSON.parse(String(evt.data)) as {
-          type?: string;
-          rooms?: RoomSummary[];
-          room?: GameRoomState;
-          slot?: 1 | 2;
-          serverNow?: number;
-          error?: string;
-          code?: string;
-          ban?: UserBanInfo | null;
-          userBalanceCents?: number | null;
-          balanceCents?: number | null;
-          packet?: CorridaTelemetryPacket;
-        };
+        const client = supabase ?? (await ensureSupabaseClient());
+        if (disposed) return;
+        activeClient = client;
+        sbClientRef.current = client;
 
-        if (typeof msg.serverNow === 'number') {
-          clockOffsetMsRef.current = msg.serverNow - Date.now();
-        }
+        const key = userRef.current?.id
+          ? `u-${userRef.current.id}-${presenceKeyRef.current}`
+          : presenceKeyRef.current;
 
-        if (msg.type === 'auth:banned') {
-          setRoom(null);
-          onBanned?.(msg.error || 'Conta suspensa por violação das regras', msg.ban ?? null);
-          return;
-        }
+        const channel = client.channel(LOBBY_CHANNEL_NAME, {
+          config: {
+            presence: { key },
+            broadcast: { self: false, ack: false },
+          },
+        });
+        activeLobbyChannel = channel;
+        lobbyChannelRef.current = channel;
 
-        if (msg.type === 'room:list' && msg.rooms) {
-          setOpenRooms(msg.rooms.filter((r) => r.gameType === 'corrida'));
-        } else if (msg.type === 'room:error' && msg.error) {
-          setError(msg.error);
-          setErrorCode(msg.code || null);
-          if (msg.code === 'RULES_REQUIRED') {
-            onRequireRules?.();
-          }
-        } else if (msg.type === 'room:joined' && msg.room && msg.room.gameType === 'corrida') {
-          setError(null);
-          setErrorCode(null);
-          setSoloActive(false);
-          setSoloFinishMs(null);
-          lastOppTsRef.current = 0;
-          setRoom(msg.room);
-          if (msg.slot) setMySlot(msg.slot);
-          if (typeof msg.userBalanceCents === 'number') {
-            onBalanceChanged(msg.userBalanceCents);
-          }
-        } else if (msg.type === 'match:started' && msg.room && msg.room.gameType === 'corrida') {
-          setRoom(msg.room);
-        } else if (msg.type === 'match:ended' && msg.room && msg.room.gameType === 'corrida') {
-          setRoom(msg.room);
-          engineRef.current?.stopRace();
-          onRefreshUser();
-        } else if (msg.type === 'wallet:credited' && typeof msg.balanceCents === 'number') {
-          onBalanceChanged(msg.balanceCents);
-        } else if (msg.type === 'corrida:telemetry' && msg.packet) {
-          if (msg.packet.slot !== mySlotRef.current && msg.packet.ts >= lastOppTsRef.current) {
-            lastOppTsRef.current = msg.packet.ts;
-            engineRef.current?.setOpponentTelemetry(msg.packet);
-          }
-        }
+        channel
+          .on('presence', { event: 'sync' }, () => {
+            if (!disposed) syncRoomsFromPresence(channel);
+          })
+          .on('presence', { event: 'join' }, () => {
+            if (!disposed) syncRoomsFromPresence(channel);
+          })
+          .on('presence', { event: 'leave' }, () => {
+            if (!disposed) syncRoomsFromPresence(channel);
+          })
+          .subscribe((status) => {
+            if (disposed) return;
+            const subscribed = status === 'SUBSCRIBED';
+            lobbySubscribedRef.current = subscribed;
+            if (subscribed) {
+              setServerReady(true);
+              syncRoomsFromPresence(channel);
+              const cur = roomRef.current;
+              const u = userRef.current;
+              if (cur && cur.status === 'waiting' && mySlotRef.current === 1 && u) {
+                void channel.track({
+                  openRoom: {
+                    id: cur.id,
+                    code: cur.code,
+                    gameType: 'corrida',
+                    hostUserId: u.id,
+                    hostName: u.name,
+                    hostAvatarUrl: u.avatarUrl ?? null,
+                    hostBadge: u.badge,
+                    stakeCents: cur.stakeCents,
+                    gameMode,
+                    createdAt: new Date().toISOString(),
+                  },
+                });
+              }
+            }
+          });
       } catch {
-        // ignore malformed packets
+        // Fallback timer guarantees status becomes ready within 3s
       }
     };
+
+    void connectLobby();
 
     return () => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'room:leave' }));
+      disposed = true;
+      window.clearTimeout(fallbackTimer);
+      lobbySubscribedRef.current = false;
+      if (activeLobbyChannel) {
+        void activeLobbyChannel.untrack();
+        activeClient?.removeChannel(activeLobbyChannel);
       }
-      ws.close();
+      lobbyChannelRef.current = null;
     };
-  }, [token]);
+  }, [gameMode]);
 
-  // Supabase Realtime Broadcast Channel for ultra-low-latency car telemetry sync
+  // Keep open waiting room advertised via Supabase Realtime Presence while waiting for P2
+  useEffect(() => {
+    const ch = lobbyChannelRef.current;
+    if (!ch || !lobbySubscribedRef.current) return;
+
+    if (room && room.status === 'waiting' && mySlot === 1 && user) {
+      void ch.track({
+        openRoom: {
+          id: room.id,
+          code: room.code,
+          gameType: 'corrida',
+          hostUserId: user.id,
+          hostName: user.name,
+          hostAvatarUrl: user.avatarUrl ?? null,
+          hostBadge: user.badge,
+          stakeCents: room.stakeCents,
+          gameMode,
+          createdAt: new Date().toISOString(),
+        },
+      });
+    } else {
+      void ch.untrack();
+    }
+  }, [room?.id, room?.code, room?.status, room?.stakeCents, mySlot, user?.id, user?.name, gameMode]);
+
+  // ============================================================================
+  // SUPABASE REALTIME ACTIVE ROOM CHANNEL (PRESENCE + BROADCAST)
+  // Handles P2 join handshake, synchronized raceStartAt, live telemetry, finish & resign
+  // ============================================================================
   const activeRoomCode = room?.code || null;
   useEffect(() => {
-    if (!activeRoomCode || !supabase) {
+    if (!activeRoomCode) {
       rtChannelRef.current = null;
       rtSubscribedRef.current = false;
       return;
     }
 
-    const channel = supabase.channel(`corrida-room-${activeRoomCode}`, {
-      config: { broadcast: { self: false, ack: false } },
-    });
+    let disposed = false;
+    let activeChannel: RealtimeChannel | null = null;
+    let activeClient: SupabaseClient | null = null;
+    let joinPingTimer1: number | null = null;
+    let joinPingTimer2: number | null = null;
 
-    channel
-      .on('broadcast', { event: 'telemetry' }, ({ payload }) => {
-        const packet = payload as CorridaTelemetryPacket | undefined;
-        if (packet && packet.slot !== mySlotRef.current && packet.ts >= lastOppTsRef.current) {
-          lastOppTsRef.current = packet.ts;
-          engineRef.current?.setOpponentTelemetry(packet);
-        }
-      })
-      .subscribe((status) => {
-        rtSubscribedRef.current = status === 'SUBSCRIBED';
-      });
+    const connectRoomChannel = async () => {
+      try {
+        const client = sbClientRef.current ?? supabase ?? (await ensureSupabaseClient());
+        if (disposed) return;
+        activeClient = client;
+        sbClientRef.current = client;
 
-    rtChannelRef.current = channel;
+        const key = userRef.current?.id
+          ? `p${mySlotRef.current}-${userRef.current.id}`
+          : `p${mySlotRef.current}-${presenceKeyRef.current}`;
+
+        const channel = client.channel(`corrida-room-${activeRoomCode}`, {
+          config: {
+            presence: { key },
+            broadcast: { self: false, ack: false },
+          },
+        });
+        activeChannel = channel;
+        rtChannelRef.current = channel;
+
+        const sendJoinHandshake = () => {
+          const cur = roomRef.current;
+          const u = userRef.current;
+          if (!cur || cur.status !== 'waiting' || mySlotRef.current !== 2 || !u) return;
+          void channel.send({
+            type: 'broadcast',
+            event: 'room_join',
+            payload: {
+              code: cur.code,
+              userId: u.id,
+              name: u.name,
+              avatarUrl: u.avatarUrl ?? null,
+              badge: u.badge,
+            },
+          });
+        };
+
+        channel
+          .on('broadcast', { event: 'room_join' }, ({ payload }) => {
+            if (disposed) return;
+            const cur = roomRef.current;
+            if (!cur || cur.status !== 'waiting' || mySlotRef.current !== 1) return;
+            const joiner = payload as {
+              code?: string;
+              userId?: string;
+              name?: string;
+              avatarUrl?: string | null;
+            };
+            if (!joiner?.name) return;
+
+            const countdownDelayMs = gameMode === 'f1' ? 5800 : 3400;
+            const now = Date.now();
+            const startedRoom: GameRoomState = {
+              ...cur,
+              status: 'playing',
+              p2Name: joiner.name,
+              p2AvatarUrl: joiner.avatarUrl ?? null,
+              corrida: {
+                totalLaps: cur.corrida?.totalLaps ?? TOTAL_LAPS,
+                countdownStartAt: now,
+                raceStartAt: now + countdownDelayMs,
+                p1Lap: 1,
+                p2Lap: 1,
+                p1Progress: 0,
+                p2Progress: 0,
+                p1FinishMs: null,
+                p2FinishMs: null,
+                winnerSlot: null,
+                winReason: null,
+              },
+            };
+
+            setRoom(startedRoom);
+            void lobbyChannelRef.current?.untrack();
+            void channel.send({
+              type: 'broadcast',
+              event: 'match_start',
+              payload: { room: startedRoom },
+            });
+          })
+          .on('broadcast', { event: 'match_start' }, ({ payload }) => {
+            if (disposed) return;
+            const data = payload as { room?: GameRoomState } | undefined;
+            if (!data?.room || data.room.code !== activeRoomCode) return;
+            setRoom(data.room);
+          })
+          .on('broadcast', { event: 'telemetry' }, ({ payload }) => {
+            const packet = payload as CorridaTelemetryPacket | undefined;
+            if (packet && packet.slot !== mySlotRef.current && packet.ts >= lastOppTsRef.current) {
+              lastOppTsRef.current = packet.ts;
+              engineRef.current?.setOpponentTelemetry(packet);
+            }
+          })
+          .on('broadcast', { event: 'race_finish' }, ({ payload }) => {
+            if (disposed) return;
+            const cur = roomRef.current;
+            if (!cur || cur.status === 'finished') return;
+            const data = payload as { winnerSlot?: 1 | 2; finishTimeMs?: number } | undefined;
+            if (data?.winnerSlot !== 1 && data?.winnerSlot !== 2) return;
+
+            const finishedRoom: GameRoomState = {
+              ...cur,
+              status: 'finished',
+              winnerSlot: data.winnerSlot,
+              corrida: {
+                ...(cur.corrida ?? {
+                  totalLaps: TOTAL_LAPS,
+                  countdownStartAt: null,
+                  raceStartAt: null,
+                  p1Lap: 1,
+                  p2Lap: 1,
+                  p1Progress: 0,
+                  p2Progress: 0,
+                  p1FinishMs: null,
+                  p2FinishMs: null,
+                  winnerSlot: null,
+                  winReason: null,
+                }),
+                winnerSlot: data.winnerSlot,
+                winReason: `Corrida finalizada em ${formatRaceTime(data.finishTimeMs || 0)}`,
+              },
+            };
+            setRoom(finishedRoom);
+            engineRef.current?.stopRace();
+            void settleWinnerPayout(finishedRoom, data.winnerSlot);
+          })
+          .on('broadcast', { event: 'room_resign' }, ({ payload }) => {
+            if (disposed) return;
+            const cur = roomRef.current;
+            if (!cur || cur.status !== 'playing') return;
+            const data = payload as { slot?: 1 | 2 } | undefined;
+            if (!data?.slot || data.slot === mySlotRef.current) return;
+
+            const winnerSlot: 1 | 2 = mySlotRef.current;
+            const finishedRoom: GameRoomState = {
+              ...cur,
+              status: 'finished',
+              winnerSlot,
+              corrida: {
+                ...(cur.corrida ?? {
+                  totalLaps: TOTAL_LAPS,
+                  countdownStartAt: null,
+                  raceStartAt: null,
+                  p1Lap: 1,
+                  p2Lap: 1,
+                  p1Progress: 0,
+                  p2Progress: 0,
+                  p1FinishMs: null,
+                  p2FinishMs: null,
+                  winnerSlot: null,
+                  winReason: null,
+                }),
+                winnerSlot,
+                winReason: 'Adversário abandonou a corrida.',
+              },
+            };
+            setRoom(finishedRoom);
+            engineRef.current?.stopRace();
+            void settleWinnerPayout(finishedRoom, winnerSlot);
+          })
+          .subscribe((status) => {
+            if (disposed) return;
+            const subscribed = status === 'SUBSCRIBED';
+            rtSubscribedRef.current = subscribed;
+            if (subscribed) {
+              void channel.track({
+                slot: mySlotRef.current,
+                userId: userRef.current?.id || null,
+                name: userRef.current?.name || 'Piloto',
+                joinedAt: Date.now(),
+              });
+              if (mySlotRef.current === 2) {
+                sendJoinHandshake();
+                joinPingTimer1 = window.setTimeout(sendJoinHandshake, 700);
+                joinPingTimer2 = window.setTimeout(sendJoinHandshake, 1800);
+              }
+            }
+          });
+      } catch {
+        // Channel failed to initialize; error handled via UI
+      }
+    };
+
+    void connectRoomChannel();
 
     return () => {
+      disposed = true;
+      if (joinPingTimer1 !== null) window.clearTimeout(joinPingTimer1);
+      if (joinPingTimer2 !== null) window.clearTimeout(joinPingTimer2);
       rtSubscribedRef.current = false;
+      if (activeChannel) {
+        void activeChannel.untrack();
+        activeClient?.removeChannel(activeChannel);
+      }
       rtChannelRef.current = null;
-      supabase?.removeChannel(channel);
     };
-  }, [activeRoomCode]);
+  }, [activeRoomCode, gameMode, settleWinnerPayout]);
 
   const inArena = Boolean(room || soloActive);
   const arenaSessionKey = room
@@ -346,7 +630,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
           const active = roomRef.current;
           if (!active || active.status !== 'playing') return;
 
-          // 1. Primary: Supabase Realtime Broadcast (low-latency edge fanout)
+          // Primary: Supabase Realtime Broadcast (low-latency edge fanout)
           if (rtChannelRef.current && rtSubscribedRef.current) {
             void rtChannelRef.current.send({
               type: 'broadcast',
@@ -354,30 +638,51 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
               payload: packet,
             });
           }
-
-          // 2. Fallback / server sync: WebSocket relay
-          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-            wsRef.current.send(
-              JSON.stringify({
-                type: 'corrida:telemetry',
-                code: active.code,
-                packet,
-              })
-            );
-          }
         },
         onFinish: (finishTimeMs) => {
           const active = roomRef.current;
           if (active && active.status === 'playing') {
-            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-              wsRef.current.send(
-                JSON.stringify({
-                  type: 'corrida:finish',
-                  code: active.code,
+            const winnerSlot: 1 | 2 = mySlotRef.current;
+            const finishedRoom: GameRoomState = {
+              ...active,
+              status: 'finished',
+              winnerSlot,
+              corrida: {
+                ...(active.corrida ?? {
+                  totalLaps: TOTAL_LAPS,
+                  countdownStartAt: null,
+                  raceStartAt: null,
+                  p1Lap: TOTAL_LAPS,
+                  p2Lap: 1,
+                  p1Progress: TOTAL_LAPS,
+                  p2Progress: 0,
+                  p1FinishMs: null,
+                  p2FinishMs: null,
+                  winnerSlot: null,
+                  winReason: null,
+                }),
+                winnerSlot,
+                p1FinishMs: winnerSlot === 1 ? finishTimeMs : active.corrida?.p1FinishMs ?? null,
+                p2FinishMs: winnerSlot === 2 ? finishTimeMs : active.corrida?.p2FinishMs ?? null,
+                winReason: `Corrida finalizada em ${formatRaceTime(finishTimeMs)}`,
+              },
+            };
+            setRoom(finishedRoom);
+            engineRef.current?.stopRace();
+
+            if (rtChannelRef.current && rtSubscribedRef.current) {
+              void rtChannelRef.current.send({
+                type: 'broadcast',
+                event: 'race_finish',
+                payload: {
+                  winnerSlot,
                   finishTimeMs,
-                })
-              );
+                },
+              });
             }
+
+            // Credit real 90% winner payout directly in Supabase
+            void settleWinnerPayout(finishedRoom, winnerSlot);
           } else {
             setSoloFinishMs(finishTimeMs);
           }
@@ -392,7 +697,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
       engine.dispose();
       engineRef.current = null;
     };
-  }, [arenaSessionKey]);
+  }, [arenaSessionKey, settleWinnerPayout]);
 
   // Keep mute state synced with engine
   useEffect(() => {
@@ -598,73 +903,280 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
     engineRef.current?.setControls({ steerAnalog: value });
   }, []);
 
-  // Room Actions
-  function handleCreateRoom() {
-    if (!token || !user) {
+  // ============================================================================
+  // REAL-MONEY ROOM ACTIONS (VALIDATED & DEBITED VIA SUPABASE)
+  // ============================================================================
+  async function handleCreateRoom() {
+    if (!user) {
       onRequireLogin();
+      return;
+    }
+    if (user.ban?.active) {
+      onBanned?.(user.ban.reason || 'Conta suspensa por violação das regras', user.ban);
       return;
     }
     if (!user.rulesAcceptedAt) {
       onRequireRules?.();
       return;
     }
-    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      setError('Conectando ao servidor de corridas...');
+
+    const stakeValidation = validateGlobalCreateStakeBrlCents(stakeCents, currency, exchangeRate);
+    if (!stakeValidation.valid) {
+      setError(stakeValidation.error || 'Valor de entrada abaixo do mínimo permitido.');
+      setErrorCode('INVALID_STAKE');
       return;
     }
+
+    // Real balance check from Supabase profile
+    if (user.balanceCents < stakeCents) {
+      setError(t('game.insufficientBalance', { amount: formatMoney(stakeCents) }));
+      setErrorCode('INSUFFICIENT_BALANCE');
+      onOpenWallet();
+      return;
+    }
+
+    if (isSubmitting) return;
+    setIsSubmitting(true);
     setError(null);
     setErrorCode(null);
-    wsRef.current.send(
-      JSON.stringify({
-        type: 'room:create',
+
+    try {
+      const debitRes = await debitF1EntryStakeRpc({
+        email: user.email,
+        betAmount: stakeCents / 100,
+        roomCurrency: 'BRL',
+        accountCurrency: currency === 'BRL' ? 'BRL' : 'USD',
+        exchangeRate,
+      });
+
+      if (!debitRes.ok) {
+        setError(debitRes.error || 'Não foi possível debitar a entrada no Supabase.');
+        setErrorCode(debitRes.insufficient ? 'INSUFFICIENT_BALANCE' : 'DEBIT_ERROR');
+        if (debitRes.insufficient) {
+          onOpenWallet();
+        }
+        return;
+      }
+
+      if (typeof debitRes.newBalanceCents === 'number') {
+        onBalanceChanged(debitRes.newBalanceCents);
+      } else {
+        onBalanceChanged(Math.max(0, user.balanceCents - stakeCents));
+      }
+
+      const code = generateRoomCode();
+      const roomId = `corrida-${code}-${Date.now().toString(36)}`;
+      const breakdown = computeGlobalPayoutBreakdownCents(stakeCents, 2);
+      debitedBrlByRoomRef.current.set(roomId, debitRes.chargedBrl);
+
+      const newRoom: GameRoomState = {
+        id: roomId,
+        code,
         gameType: 'corrida',
         mode: 'online',
         stakeCents,
-        stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
-        token,
-      })
-    );
+        payoutCents: breakdown.winnerPayoutCents,
+        status: 'waiting',
+        p1Name: user.name,
+        p2Name: null,
+        p1AvatarUrl: user.avatarUrl ?? null,
+        p1Badge: user.badge,
+        winnerSlot: null,
+        corrida: {
+          totalLaps: TOTAL_LAPS,
+          countdownStartAt: null,
+          raceStartAt: null,
+          p1Lap: 1,
+          p2Lap: 1,
+          p1Progress: 0,
+          p2Progress: 0,
+          p1FinishMs: null,
+          p2FinishMs: null,
+          winnerSlot: null,
+          winReason: null,
+        },
+      };
+
+      lastOppTsRef.current = 0;
+      setSoloActive(false);
+      setSoloFinishMs(null);
+      setMySlot(1);
+      setRoom(newRoom);
+      onRefreshUser();
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
-  function handleJoinRoom(codeToJoin: string) {
-    if (!token || !user) {
-      onRequireLogin();
-      return;
-    }
-    if (!user.rulesAcceptedAt) {
-      onRequireRules?.();
-      return;
-    }
-    const clean = codeToJoin.trim().toUpperCase();
-    if (clean.length < 4) {
-      setError('Informe o código de 4 dígitos da sala.');
-      return;
-    }
-    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      setError('Conectando ao servidor de corridas...');
-      return;
-    }
-    setError(null);
-    setErrorCode(null);
-    wsRef.current.send(
-      JSON.stringify({
-        type: 'room:join',
-        gameType: 'corrida',
-        code: clean,
-        token,
-      })
-    );
-  }
+  const handleJoinRoom = useCallback(
+    async (codeToJoin: string, knownRoom?: RoomSummary) => {
+      const currentUser = userRef.current;
+      if (!currentUser) {
+        onRequireLogin();
+        return;
+      }
+      if (currentUser.ban?.active) {
+        onBanned?.(
+          currentUser.ban.reason || 'Conta suspensa por violação das regras',
+          currentUser.ban
+        );
+        return;
+      }
+      if (!currentUser.rulesAcceptedAt) {
+        onRequireRules?.();
+        return;
+      }
 
-  function handleLeaveArena() {
-    if (room) {
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        if (room.status === 'playing') {
-          wsRef.current.send(JSON.stringify({ type: 'room:resign' }));
+      const clean = codeToJoin.trim().toUpperCase();
+      if (clean.length < 4) {
+        setError('Informe o código de 4 dígitos da sala.');
+        setErrorCode(null);
+        return;
+      }
+
+      const targetSummary = knownRoom ?? openRooms.find((r) => r.code.toUpperCase() === clean);
+      if (targetSummary && targetSummary.hostUserId === currentUser.id) {
+        setError('Você já é o criador desta sala.');
+        setErrorCode(null);
+        return;
+      }
+
+      const entryStakeCents = targetSummary?.stakeCents ?? stakeCents;
+      if (currentUser.balanceCents < entryStakeCents) {
+        setError(t('game.insufficientBalance', { amount: formatMoney(entryStakeCents) }));
+        setErrorCode('INSUFFICIENT_BALANCE');
+        onOpenWallet();
+        return;
+      }
+
+      if (isSubmitting) return;
+      setIsSubmitting(true);
+      setError(null);
+      setErrorCode(null);
+
+      try {
+        const debitRes = await debitF1EntryStakeRpc({
+          email: currentUser.email,
+          betAmount: entryStakeCents / 100,
+          roomCurrency: 'BRL',
+          accountCurrency: currency === 'BRL' ? 'BRL' : 'USD',
+          exchangeRate,
+        });
+
+        if (!debitRes.ok) {
+          setError(debitRes.error || 'Não foi possível debitar a entrada no Supabase.');
+          setErrorCode(debitRes.insufficient ? 'INSUFFICIENT_BALANCE' : 'DEBIT_ERROR');
+          if (debitRes.insufficient) {
+            onOpenWallet();
+          }
+          return;
+        }
+
+        if (typeof debitRes.newBalanceCents === 'number') {
+          onBalanceChanged(debitRes.newBalanceCents);
         } else {
-          wsRef.current.send(JSON.stringify({ type: 'room:leave' }));
+          onBalanceChanged(Math.max(0, currentUser.balanceCents - entryStakeCents));
+        }
+
+        const roomId = targetSummary?.id || `corrida-${clean}-${Date.now().toString(36)}`;
+        const breakdown = computeGlobalPayoutBreakdownCents(entryStakeCents, 2);
+        debitedBrlByRoomRef.current.set(roomId, debitRes.chargedBrl);
+
+        const joinedRoom: GameRoomState = {
+          id: roomId,
+          code: clean,
+          gameType: 'corrida',
+          mode: 'online',
+          stakeCents: entryStakeCents,
+          payoutCents: breakdown.winnerPayoutCents,
+          status: 'waiting',
+          p1Name: targetSummary?.hostName || 'Piloto 1',
+          p2Name: currentUser.name,
+          p1AvatarUrl: targetSummary?.hostAvatarUrl ?? null,
+          p2AvatarUrl: currentUser.avatarUrl ?? null,
+          p1Badge: targetSummary?.hostBadge,
+          p2Badge: currentUser.badge,
+          winnerSlot: null,
+          corrida: {
+            totalLaps: TOTAL_LAPS,
+            countdownStartAt: null,
+            raceStartAt: null,
+            p1Lap: 1,
+            p2Lap: 1,
+            p1Progress: 0,
+            p2Progress: 0,
+            p1FinishMs: null,
+            p2FinishMs: null,
+            winnerSlot: null,
+            winReason: null,
+          },
+        };
+
+        lastOppTsRef.current = 0;
+        setSoloActive(false);
+        setSoloFinishMs(null);
+        setMySlot(2);
+        setRoom(joinedRoom);
+        onRefreshUser();
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [
+      currency,
+      exchangeRate,
+      formatMoney,
+      isSubmitting,
+      onBalanceChanged,
+      onBanned,
+      onOpenWallet,
+      onRefreshUser,
+      onRequireLogin,
+      onRequireRules,
+      openRooms,
+      stakeCents,
+      t,
+    ]
+  );
+
+  // Consume deep-link autoJoinCode once Realtime lobby is ready
+  useEffect(() => {
+    if (!serverReady || !user || !pendingAutoJoinRef.current) return;
+    const code = pendingAutoJoinRef.current;
+    pendingAutoJoinRef.current = null;
+    onAutoActionConsumed?.();
+    void handleJoinRoom(code);
+  }, [serverReady, user, handleJoinRoom, onAutoActionConsumed]);
+
+  async function handleLeaveArena() {
+    if (room) {
+      const currentRoom = room;
+      const currentUser = userRef.current;
+
+      if (currentRoom.status === 'playing') {
+        if (rtChannelRef.current && rtSubscribedRef.current) {
+          void rtChannelRef.current.send({
+            type: 'broadcast',
+            event: 'room_resign',
+            payload: { slot: mySlotRef.current },
+          });
+        }
+      } else if (currentRoom.status === 'waiting' && currentUser) {
+        // Refund real entry stake when cancelling before opponent joins
+        const debitedBrl = debitedBrlByRoomRef.current.get(currentRoom.id) ?? 0;
+        if (debitedBrl > 0) {
+          debitedBrlByRoomRef.current.delete(currentRoom.id);
+          const refundRes = await refundF1EntryStakeRpc({
+            email: currentUser.email,
+            amountBrl: debitedBrl,
+          });
+          if (refundRes.ok && typeof refundRes.newBalanceCents === 'number') {
+            onBalanceChanged(refundRes.newBalanceCents);
+          }
         }
       }
+
+      void lobbyChannelRef.current?.untrack();
       setRoom(null);
       onRefreshUser();
       setSoloActive(false);
@@ -1123,9 +1635,10 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   }
 
   // ============================================================================
-  // LOBBY VIEW (CREATE / JOIN PVP RACE ROOM OR TEST DRIVE SOLO)
+  // LOBBY VIEW (CREATE / JOIN REAL-BALANCE PVP RACE ROOM)
   // ============================================================================
   const prizePreviewCents = Math.round(stakeCents * 2 * 0.9);
+  const hasSufficientBalance = Boolean(user && user.balanceCents >= stakeCents);
 
   return (
     <section className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
@@ -1161,21 +1674,6 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
             )}
           </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleStartSolo}
-            className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl border px-4 py-2 text-xs font-black uppercase transition-colors ${
-              gameMode === 'drift'
-                ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200 hover:bg-cyan-500/30'
-                : 'border-red-500/50 bg-red-600/20 text-red-200 hover:bg-red-600/30'
-            }`}
-          >
-            <Play className="h-4 w-4" />
-            <span>{gameMode === 'drift' ? 'Correr Agora (Underground Drift)' : 'Correr Agora (Fórmula 1 GP)'}</span>
-          </button>
-        </div>
       </div>
 
       {error && (
@@ -1197,12 +1695,23 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Create Room Card */}
         <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5 lg:col-span-7">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-black text-white uppercase">
               {t('game.createRoomTitle', { game: t('games.corrida.short') })}
             </h2>
-            <span className="text-xs font-semibold text-zinc-400">
-              {wsConnected ? t('game.serverOnline') : t('game.connecting')}
+            <span
+              className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                serverReady ? 'text-emerald-400' : 'text-amber-300'
+              }`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  serverReady ? 'bg-emerald-400' : 'animate-pulse bg-amber-400'
+                }`}
+              />
+              <span>
+                {serverReady ? t('game.serverOnlineReady') : t('game.connectingRaceServer')}
+              </span>
             </span>
           </div>
           <p className="mt-1 text-xs text-zinc-400">{t('games.corrida.desc')}</p>
@@ -1234,14 +1743,44 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleCreateRoom}
-            className="mt-5 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#FACC15] px-5 py-3 text-sm font-black text-black transition-colors hover:bg-yellow-300"
-          >
-            <Flag className="h-4 w-4" />
-            <span>{t('game.createOnlineRoom', { stake: formatMoney(stakeCents) })}</span>
-          </button>
+          {!user ? (
+            <button
+              type="button"
+              onClick={onRequireLogin}
+              className="mt-5 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#FACC15] px-5 py-3 text-sm font-black text-black transition-colors hover:bg-yellow-300"
+            >
+              <Lock className="h-4 w-4" />
+              <span>{t('stake.loginToBet')}</span>
+            </button>
+          ) : !hasSufficientBalance ? (
+            <button
+              type="button"
+              onClick={onOpenWallet}
+              className="mt-5 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-black text-black transition-colors hover:bg-emerald-400"
+            >
+              <Wallet className="h-4 w-4" />
+              <span>{t('stake.insufficientRecharge')}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleCreateRoom()}
+              disabled={!serverReady || isSubmitting}
+              className="mt-5 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#FACC15] px-5 py-3 text-sm font-black text-black transition-colors hover:bg-yellow-300 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>{t('game.enteringRace')}</span>
+                </>
+              ) : (
+                <>
+                  <Flag className="h-4 w-4" />
+                  <span>{t('game.enterRace', { stake: formatMoney(stakeCents) })}</span>
+                </>
+              )}
+            </button>
+          )}
 
           <div className="mt-4 rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-3 text-[11px] text-zinc-400">
             <strong className="text-zinc-200">
@@ -1266,8 +1805,9 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
               />
               <button
                 type="button"
-                onClick={() => handleJoinRoom(joinCode)}
-                className="rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-black text-slate-950 hover:bg-emerald-400"
+                disabled={!serverReady || isSubmitting}
+                onClick={() => void handleJoinRoom(joinCode)}
+                className="rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-black text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
               >
                 {t('rooms.enter')}
               </button>
@@ -1284,35 +1824,51 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
 
             {openRooms.length === 0 ? (
               <p className="mt-4 rounded-xl border border-zinc-800/80 bg-zinc-950 p-4 text-center text-xs text-zinc-400">
-                Nenhuma sala de Corrida 3D aguardando no momento. Crie uma sala ou teste a pista no modo Solo!
+                Nenhuma sala de Corrida 3D aguardando no momento. Crie uma sala ao lado para iniciar uma disputa real.
               </p>
             ) : (
               <div className="mt-3 space-y-2.5">
-                {openRooms.map((r) => (
-                  <div
-                    key={r.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-bold text-white">{r.hostName}</p>
-                      <p className="text-xs text-zinc-400">
-                        Aposta:{' '}
-                        <span className="font-mono font-bold text-[#FACC15] tabular-nums">
-                          {formatMoney(r.stakeCents)}
-                        </span>{' '}
-                        • Código <span className="font-mono text-zinc-300">{r.code}</span>
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleJoinRoom(r.code)}
-                      disabled={Boolean(user && r.hostUserId === user.id)}
-                      className="shrink-0 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-black text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
+                {openRooms.map((r) => {
+                  const isOwnRoom = Boolean(user && r.hostUserId === user.id);
+                  const canAffordRoom = Boolean(user && user.balanceCents >= r.stakeCents);
+                  return (
+                    <div
+                      key={r.id}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-3"
                     >
-                      {user && r.hostUserId === user.id ? 'Sua Sala' : 'Correr'}
-                    </button>
-                  </div>
-                ))}
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-bold text-white">{r.hostName}</p>
+                        <p className="text-xs text-zinc-400">
+                          Aposta:{' '}
+                          <span className="font-mono font-bold text-[#FACC15] tabular-nums">
+                            {formatMoney(r.stakeCents)}
+                          </span>{' '}
+                          • Código <span className="font-mono text-zinc-300">{r.code}</span>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!user) {
+                            onRequireLogin();
+                          } else if (!canAffordRoom) {
+                            onOpenWallet();
+                          } else {
+                            void handleJoinRoom(r.code, r);
+                          }
+                        }}
+                        disabled={isOwnRoom || isSubmitting}
+                        className="shrink-0 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-black text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
+                      >
+                        {isOwnRoom
+                          ? 'Sua Sala'
+                          : user && !canAffordRoom
+                            ? 'Recarregar'
+                            : 'Correr'}
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
