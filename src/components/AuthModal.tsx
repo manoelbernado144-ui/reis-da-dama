@@ -3,10 +3,12 @@ import { Ban, Check, CheckCircle2, Globe, Lock, LogIn, UserPlus, X } from 'lucid
 import { useCurrency } from '../lib/currency';
 import { LANGUAGE_OPTIONS, useI18n } from '../lib/i18n';
 import {
+  detectBrowserLanguageCode,
   fetchOrSyncSupabaseUserProfile,
   formatSupabaseAuthError,
   getSupabaseConfigError,
   isSupabaseConfigured,
+  saveUserLocalePreferencesToSupabase,
   supabase,
 } from '../lib/supabase';
 import type { LangCode, SupabaseAuthSession, User, UserBanInfo } from '../types';
@@ -113,6 +115,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
 
+      const browserLang = detectBrowserLanguageCode(lang);
+      const signupLang = lang || browserLang;
+
       const { data, error: signUpErr } = await supabase.auth.signUp({
         email: normalizedEmail,
         password,
@@ -121,7 +126,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             nome: cleanName,
             name: cleanName,
             country_code: activeCountry,
-            preferred_language: lang,
+            language: signupLang,
+            preferred_language: signupLang,
             currency: activeCurrency,
             ...(inviteCode ? { invite_code: inviteCode } : {}),
           },
@@ -148,6 +154,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         isRegister: true,
         fallbackName: cleanName,
         fallbackCountryCode: activeCountry,
+        fallbackLanguage: signupLang,
+      });
+
+      // Guarantee profiles.language, country_code, and currency are saved on Supabase
+      void saveUserLocalePreferencesToSupabase({
+        lang: signupLang,
+        countryCode: activeCountry,
+        currency: activeCurrency,
       });
 
       onSuccess(data.session.access_token, mappedUser, {

@@ -107,7 +107,46 @@ import {
   verifyPayPalWebhookSignature,
 } from './src/lib/paypalServer.ts';
 
-type CurrencyCode = 'BRL' | 'USD' | 'EUR' | 'GBP';
+type CurrencyCode =
+  | 'BRL'
+  | 'USD'
+  | 'EUR'
+  | 'GBP'
+  | 'ARS'
+  | 'MXN'
+  | 'CAD'
+  | 'AUD'
+  | 'CLP'
+  | 'COP'
+  | 'PEN'
+  | 'CHF'
+  | 'JPY';
+
+const SERVER_DEFAULT_USD_RATES: Record<CurrencyCode, number> = {
+  BRL: 5.8,
+  USD: 1,
+  EUR: 0.92,
+  GBP: 0.79,
+  ARS: 1050,
+  MXN: 20.1,
+  CAD: 1.4,
+  AUD: 1.54,
+  CLP: 960,
+  COP: 4300,
+  PEN: 3.75,
+  CHF: 0.88,
+  JPY: 152,
+};
+
+function normalizeServerCurrencyCode(raw: unknown, fallback: CurrencyCode = 'USD'): CurrencyCode {
+  if (typeof raw === 'string') {
+    const upper = raw.trim().toUpperCase() as CurrencyCode;
+    if (Object.prototype.hasOwnProperty.call(SERVER_DEFAULT_USD_RATES, upper)) {
+      return upper;
+    }
+  }
+  return fallback;
+}
 type LangCode =
   | 'pt'
   | 'en'
@@ -781,13 +820,14 @@ function formatUsdServer(usdCents: number): string {
 }
 
 function getBrlPerCurrencyRateServer(currency: CurrencyCode): number {
+  if (currency === 'BRL') return 1;
   if (currency === 'USD') return currentBrlPerUsdRate;
-  if (currency === 'EUR') return currentBrlPerUsdRate / 0.92;
-  if (currency === 'GBP') return currentBrlPerUsdRate / 0.79;
-  return 1;
+  const perUsd = SERVER_DEFAULT_USD_RATES[currency] ?? 1;
+  return currentBrlPerUsdRate / perUsd;
 }
 
 function formatNativeCurrencyServer(cents: number, currency: CurrencyCode): string {
+  if (currency === 'BRL') return formatBrlServer(cents);
   if (currency === 'USD') return formatUsdServer(cents);
   if (currency === 'EUR') {
     const formatted = (cents / 100).toLocaleString('de-DE', {
@@ -803,7 +843,12 @@ function formatNativeCurrencyServer(cents: number, currency: CurrencyCode): stri
     });
     return `£ ${formatted}`;
   }
-  return formatBrlServer(cents);
+  const zeroDec = currency === 'JPY' || currency === 'CLP';
+  const formatted = (cents / 100).toLocaleString('en-US', {
+    minimumFractionDigits: zeroDec ? 0 : 2,
+    maximumFractionDigits: zeroDec ? 0 : 2,
+  });
+  return `${currency} ${formatted}`;
 }
 
 function formatMoneyServer(brlCents: number, currency: CurrencyCode): string {
@@ -4236,6 +4281,7 @@ async function startServer() {
       amountCents?: unknown;
       paymentMethod?: unknown;
       currency?: unknown;
+      currency_code?: unknown;
       pedido?: unknown;
     };
     const inputCents = Number(body.amountCents);
@@ -4244,19 +4290,39 @@ async function startServer() {
         ? Math.floor(body.pedido)
         : Date.now();
     const paymentMethod: PaymentMethod = body.paymentMethod === 'paypal' ? 'paypal' : 'pix';
-    const reqCurrency: CurrencyCode = paymentMethod === 'paypal' ? 'USD' : 'BRL';
+    const reqCurrency: CurrencyCode =
+      paymentMethod === 'paypal'
+        ? normalizeServerCurrencyCode(body.currency_code ?? body.currency, 'USD')
+        : 'BRL';
     const currencyRate = getBrlPerCurrencyRateServer(reqCurrency);
 
-    const minDisplayCents = paymentMethod === 'paypal' ? 200 : DEPOSIT_MIN_CENTS;
-    const maxDisplayCents = paymentMethod === 'paypal' ? 100_000 : DEPOSIT_MAX_CENTS;
+    const minDisplayCents =
+      paymentMethod === 'paypal'
+        ? reqCurrency === 'BRL'
+          ? DEPOSIT_MIN_CENTS
+          : reqCurrency === 'USD'
+            ? 500
+            : Math.max(100, Math.round(500 * (SERVER_DEFAULT_USD_RATES[reqCurrency] ?? 1)))
+        : DEPOSIT_MIN_CENTS;
+    // Allow 8% live-FX drift tolerance on non-BRL/non-USD currencies converted client-side via exchangerate-api
+    const minValidationCents =
+      paymentMethod === 'paypal' && reqCurrency !== 'BRL' && reqCurrency !== 'USD'
+        ? Math.max(100, Math.floor(minDisplayCents * 0.92))
+        : minDisplayCents;
+    const maxDisplayCents =
+      paymentMethod === 'paypal'
+        ? reqCurrency === 'BRL'
+          ? DEPOSIT_MAX_CENTS
+          : Math.round(100_000 * (SERVER_DEFAULT_USD_RATES[reqCurrency] ?? 1))
+        : DEPOSIT_MAX_CENTS;
 
-    if (!Number.isInteger(inputCents) || inputCents < minDisplayCents || inputCents > maxDisplayCents) {
+    if (!Number.isInteger(inputCents) || inputCents < minValidationCents || inputCents > maxDisplayCents) {
       res.status(400).json({
         error:
           paymentMethod === 'paypal'
-            ? inputCents < minDisplayCents
-              ? 'Valor mínimo US$ 2.00'
-              : 'Valor máximo para PayPal é US$ 1,000.00.'
+            ? inputCents < minValidationCents
+              ? `Valor mínimo ${formatNativeCurrencyServer(minDisplayCents, reqCurrency)}`
+              : `Valor máximo para PayPal é ${formatNativeCurrencyServer(maxDisplayCents, reqCurrency)}.`
             : inputCents < minDisplayCents
               ? 'Valor mínimo R$ 2,00.'
               : 'Valor de recarga inválido. O mínimo é R$ 2,00 e o máximo é R$ 5.000,00.',
@@ -4274,7 +4340,7 @@ async function startServer() {
     const nowIso = new Date().toISOString();
     const displayLabel =
       paymentMethod === 'paypal'
-        ? `US$ ${(inputCents / 100).toFixed(2)}`
+        ? formatNativeCurrencyServer(inputCents, reqCurrency)
         : formatBrlServer(brlCents);
 
     if (paymentMethod === 'paypal') {
@@ -4298,7 +4364,7 @@ async function startServer() {
       if (ppConfig.configured) {
         const createdOrder = await createPayPalCheckoutOrder({
           amountCents: inputCents,
-          currency: 'USD',
+          currency: reqCurrency,
           referenceId: txId,
           description: `Recarga Reis da Dama (${displayLabel})`,
           returnUrl: inferredOriginPp ? `${inferredOriginPp}/?paypal_return=1&tx=${encodeURIComponent(txId)}` : undefined,
@@ -5636,14 +5702,10 @@ async function startServer() {
       paypalEmail?: unknown;
     };
     const inputCents = Number(body.amountCents);
-    const reqCurrency: CurrencyCode =
-      body.currency === 'USD' || body.currency === 'EUR' || body.currency === 'GBP'
-        ? body.currency
-        : body.currency === 'BRL'
-          ? 'BRL'
-          : req.user!.currency === 'USD'
-            ? 'USD'
-            : 'BRL';
+    const reqCurrency: CurrencyCode = normalizeServerCurrencyCode(
+      body.currency,
+      req.user!.currency || 'BRL',
+    );
     const paymentMethod: PaymentMethod = body.paymentMethod === 'paypal' ? 'paypal' : 'pix';
     const pixKey = typeof body.pixKey === 'string' ? body.pixKey.trim() : '';
     const pixKeyType = typeof body.pixKeyType === 'string' ? body.pixKeyType.trim() : 'CPF';
@@ -5789,6 +5851,77 @@ async function startServer() {
       autoApproved: false,
       supabaseAdminSaqueSynced: sbAdminSaque.ok,
     });
+  });
+
+  app.post('/api/wallet/match-entry', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    const body = req.body as {
+      gameId?: unknown;
+      gameLabel?: unknown;
+      amountCents?: unknown;
+      displayCurrency?: unknown;
+      displayAmountCents?: unknown;
+      roomCode?: unknown;
+      newBalanceCents?: unknown;
+    };
+    const amountCents = Math.round(Number(body.amountCents));
+    if (!Number.isInteger(amountCents) || amountCents < GLOBAL_MIN_STAKE_BRL_CENTS || amountCents > GLOBAL_MAX_STAKE_BRL_CENTS * 10) {
+      res.status(400).json({ error: 'Valor de entrada inválido.' });
+      return;
+    }
+    const gameLabel =
+      typeof body.gameLabel === 'string' && body.gameLabel.trim()
+        ? body.gameLabel.trim().slice(0, 60)
+        : 'Partida Online';
+    const roomCode =
+      typeof body.roomCode === 'string' && body.roomCode.trim()
+        ? body.roomCode.trim().slice(0, 24)
+        : '';
+    const displayCurrency = normalizeServerCurrencyCode(body.displayCurrency, user.currency || 'BRL');
+    const displayAmountCents =
+      typeof body.displayAmountCents === 'number' &&
+      Number.isFinite(body.displayAmountCents) &&
+      body.displayAmountCents > 0
+        ? Math.round(body.displayAmountCents)
+        : amountCents;
+
+    const liveCents = await getSupabaseSaldoFichasCents(user.id, user.email);
+    if (liveCents !== null) {
+      user.balanceCents = liveCents;
+      user.withdrawBalanceCents = liveCents;
+    } else if (
+      typeof body.newBalanceCents === 'number' &&
+      Number.isFinite(body.newBalanceCents) &&
+      body.newBalanceCents >= 0
+    ) {
+      const safeNext = Math.round(body.newBalanceCents);
+      user.balanceCents = safeNext;
+      user.withdrawBalanceCents = safeNext;
+    }
+
+    const nowIso = new Date().toISOString();
+    const tx: WalletTransaction = {
+      id: `BET${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+      userId: user.id,
+      userName: user.name,
+      type: 'bet',
+      amountCents,
+      displayCurrency,
+      displayAmountCents,
+      status: 'completed',
+      description: roomCode
+        ? `Entrada ${gameLabel} (Sala #${roomCode})`
+        : `Entrada ${gameLabel}`,
+      createdAt: nowIso,
+      processedAt: nowIso,
+    };
+    store.transactions.unshift(tx);
+    if (store.transactions.length > 5000) {
+      store.transactions = store.transactions.slice(0, 5000);
+    }
+    persistStore(store);
+
+    res.json({ ok: true, transaction: tx, user: toPublicUser(user) });
   });
 
   app.get('/api/wallet/transactions', requireAuth, async (req: AuthedRequest, res: Response) => {

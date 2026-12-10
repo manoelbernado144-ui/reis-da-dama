@@ -238,7 +238,8 @@ const AppShell: React.FC<AppShellProps> = ({
   refreshUser,
   balancePulse,
 }) => {
-  const { currency, currencyLabel, currencySymbol, exchangeRate, formatMoney } = useCurrency();
+  const { currency, currencyLabel, currencyShortName, currencySymbol, exchangeRate, usdRates, formatMoney } =
+    useCurrency();
   const { lang, t } = useI18n();
   const {
     notifications,
@@ -269,19 +270,9 @@ const AppShell: React.FC<AppShellProps> = ({
 
   const unifiedBalanceCents = user ? Math.max(0, user.balanceCents || 0) : 0;
   const displayBalance = formatMoney(unifiedBalanceCents);
-  const globalMinStakeInfo = getGlobalMinStakeCents(currency, exchangeRate);
-  const minStakeLabel =
-    globalMinStakeInfo.currency === 'USD'
-      ? formatUsdFromCents(globalMinStakeInfo.nativeMinCents)
-      : formatBrlFromCents(globalMinStakeInfo.nativeMinCents);
-  const currencyNameShort =
-    currency === 'USD'
-      ? 'USD (US$)'
-      : currency === 'EUR'
-        ? 'EUR (€)'
-        : currency === 'GBP'
-          ? 'GBP (£)'
-          : 'BRL (R$)';
+  const globalMinStakeInfo = getGlobalMinStakeCents(currency, exchangeRate, usdRates);
+  const minStakeLabel = globalMinStakeInfo.displayLabel;
+  const currencyNameShort = currencyShortName;
 
   const headerAlerts: HeaderAlertItem[] = notifications.slice(0, 12).map((n) => {
     const timeLabel = (() => {
@@ -772,7 +763,7 @@ const AppShell: React.FC<AppShellProps> = ({
                 </h2>
                 <p className="mt-1 text-sm text-zinc-400">
                   {t('games.sectionSubtitle', {
-                    stakes: getGlobalStakePresets(currency, exchangeRate)
+                    stakes: getGlobalStakePresets(currency, exchangeRate, usdRates)
                       .map((p) => p.primaryLabel)
                       .join(', '),
                   })}
@@ -1050,6 +1041,7 @@ const AppShell: React.FC<AppShellProps> = ({
               <F1MultiplayerGame
                 key="f1-multiplayer"
                 user={user}
+                token={token}
                 onArenaActiveChange={setIsRacingFullscreen}
                 onBack={() => {
                   setPendingRoomAction(null);
@@ -1075,11 +1067,27 @@ const AppShell: React.FC<AppShellProps> = ({
             {playMode === 'ww2_fps' && (
               <WW2FpsGame
                 key="ww2-fps-3d"
+                user={user}
+                token={token}
                 onArenaActiveChange={setIsRacingFullscreen}
                 onBack={() => {
                   setPendingRoomAction(null);
                   setPlayMode('hub');
                 }}
+                onRequireLogin={requireLogin}
+                onOpenWallet={() => openWallet('deposit')}
+                onBalanceChanged={(newBalanceCents) =>
+                  setUser((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          balanceCents: newBalanceCents,
+                          saldoFichas: Math.round(newBalanceCents / 100),
+                        }
+                      : prev,
+                  )
+                }
+                onRefreshUser={refreshUser}
               />
             )}
 
@@ -1087,6 +1095,7 @@ const AppShell: React.FC<AppShellProps> = ({
               <DamasTurcasGame
                 key="damas-turcas-multiplayer"
                 user={user}
+                token={token}
                 onBack={() => {
                   setPendingRoomAction(null);
                   setPlayMode('hub');
@@ -1455,7 +1464,9 @@ function AppContent() {
       const adminNow = isPathAdmin();
       setIsAdminRoute(adminNow);
       if (!adminNow && !isAuthenticated && !authChecking) {
-        const search = window.location.search.includes('convite=') ? window.location.search : '';
+        const keepSearch =
+          window.location.search.includes('convite=') || window.location.search.includes('play=');
+        const search = keepSearch ? window.location.search : '';
         if (window.location.pathname !== '/login') {
           window.history.replaceState({}, '', `/login${search}`);
         }
@@ -1469,12 +1480,56 @@ function AppContent() {
   useEffect(() => {
     if (typeof window === 'undefined' || isAdminRoute || authChecking) return;
     if (!isAuthenticated) {
-      const search = window.location.search.includes('convite=') ? window.location.search : '';
+      const keepSearch =
+        window.location.search.includes('convite=') || window.location.search.includes('play=');
+      const search = keepSearch ? window.location.search : '';
       if (window.location.pathname !== '/login') {
         window.history.replaceState({}, '', `/login${search}`);
       }
-    } else if (window.location.pathname.replace(/\/+$/, '').toLowerCase() === '/login') {
-      window.history.replaceState({}, '', '/');
+    } else {
+      const params = new URLSearchParams(window.location.search);
+      const rawPlay = (params.get('play') || '').trim().toLowerCase();
+      const rawRoom = (params.get('room') || '').trim();
+      const VALID_PLAY_MODES: ReadonlySet<string> = new Set([
+        'dama',
+        'damas_turcas',
+        'velha',
+        'xadrez',
+        'corrida',
+        'f1',
+        'downhill',
+        'domino',
+        'truco',
+        'ww2_fps',
+      ]);
+      const VALID_ONLINE_WS_GAMES: ReadonlySet<string> = new Set([
+        'dama',
+        'velha',
+        'xadrez',
+        'corrida',
+        'downhill',
+        'domino',
+        'truco',
+      ]);
+
+      if (rawPlay && VALID_PLAY_MODES.has(rawPlay)) {
+        const targetMode = rawPlay as Exclude<PlayMode, 'hub'>;
+        setActiveTab('jogar');
+        setPlayMode(targetMode);
+        if (
+          VALID_ONLINE_WS_GAMES.has(rawPlay) &&
+          rawRoom &&
+          /^[A-Za-z0-9_-]{2,64}$/.test(rawRoom)
+        ) {
+          setPendingRoomAction({
+            gameType: rawPlay as OnlineGameType,
+            joinCode: rawRoom,
+          });
+        }
+        window.history.replaceState({}, '', '/');
+      } else if (window.location.pathname.replace(/\/+$/, '').toLowerCase() === '/login') {
+        window.history.replaceState({}, '', '/');
+      }
     }
   }, [isAdminRoute, authChecking, isAuthenticated]);
 

@@ -16,6 +16,8 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { useCurrency } from '../lib/currency';
+import { calculateMatchEntryFee, entrarNaPartida } from '../lib/matchEntry';
 import type { WW2WeaponId } from '../lib/ww2FpsAudio';
 import {
   WW2FpsEngine,
@@ -25,11 +27,18 @@ import {
   type WW2HudSnapshot,
 } from '../lib/ww2FpsEngine';
 import { WEAPON_ORDER, WW2_WEAPONS } from '../lib/ww2FpsWeapons';
+import type { User } from '../types';
 
 const COVER_IMG = '/src/assets/images/ww2_fps_battlefield_cover_1796702735121.jpg';
 
 interface WW2FpsGameProps {
+  user?: User | null;
+  token?: string | null;
   onBack: () => void;
+  onRequireLogin?: () => void;
+  onOpenWallet?: () => void;
+  onBalanceChanged?: (newBalanceCents: number) => void;
+  onRefreshUser?: () => void;
   onArenaActiveChange?: (active: boolean) => void;
 }
 
@@ -521,9 +530,16 @@ const TacticalViewportHud: React.FC<ViewportHudProps> = ({
 };
 
 export const WW2FpsGame: React.FC<WW2FpsGameProps> = ({
+  user = null,
+  token = null,
   onBack,
+  onRequireLogin,
+  onOpenWallet,
+  onBalanceChanged,
+  onRefreshUser,
   onArenaActiveChange,
 }) => {
+  const { currency, exchangeRate, usdRates } = useCurrency();
   const [inMatch, setInMatch] = useState(false);
   const [selectedMode, setSelectedMode] = useState<WW2GameMode>('campaign');
   const [splitOrientation, setSplitOrientation] = useState<SplitOrientation>('horizontal');
@@ -534,6 +550,15 @@ export const WW2FpsGame: React.FC<WW2FpsGameProps> = ({
   const [hud, setHud] = useState<WW2HudSnapshot | null>(null);
   const [menuGamepad, setMenuGamepad] = useState<string | null>(null);
   const [coverError, setCoverError] = useState(false);
+  const [entryError, setEntryError] = useState<string | null>(null);
+  const [startingEntry, setStartingEntry] = useState(false);
+
+  const entryFee = calculateMatchEntryFee({
+    currency,
+    exchangeRate,
+    usdRates,
+    action: 'start',
+  });
 
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<WW2FpsEngine | null>(null);
@@ -597,10 +622,49 @@ export const WW2FpsGame: React.FC<WW2FpsGameProps> = ({
     engineRef.current?.setSplitOrientation(splitOrientation);
   }, [splitOrientation]);
 
-  const handleStartBattle = useCallback(() => {
-    setHud(null);
-    setInMatch(true);
-  }, []);
+  const handleStartBattle = useCallback(async () => {
+    if (startingEntry) return;
+    setEntryError(null);
+    setStartingEntry(true);
+    try {
+      const entry = await entrarNaPartida({
+        gameId: 'ww2_fps',
+        gameLabel: 'Frontline 1944 FPS',
+        action: 'start',
+        user,
+        token,
+        currency,
+        exchangeRate,
+        usdRates,
+        stakeBrlCents: entryFee.canonicalBrlCents,
+        debitViaSupabase: true,
+        onRequireLogin: () => onRequireLogin?.(),
+        onOpenWallet: () => onOpenWallet?.(),
+        onBalanceChanged,
+        onRefreshUser,
+      });
+      if (!entry.ok) {
+        if (entry.error) setEntryError(entry.error);
+        return;
+      }
+      setHud(null);
+      setInMatch(true);
+    } finally {
+      setStartingEntry(false);
+    }
+  }, [
+    currency,
+    entryFee.canonicalBrlCents,
+    exchangeRate,
+    onBalanceChanged,
+    onOpenWallet,
+    onRefreshUser,
+    onRequireLogin,
+    startingEntry,
+    token,
+    usdRates,
+    user,
+  ]);
 
   const handleExitBattle = useCallback(() => {
     setInMatch(false);
@@ -1122,20 +1186,34 @@ export const WW2FpsGame: React.FC<WW2FpsGameProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handleStartBattle}
-              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-lg bg-amber-500 px-6 py-3.5 text-sm font-bold text-stone-950 transition-colors hover:bg-amber-400 active:scale-[0.99]"
-            >
-              <Play className="h-4 w-4 fill-current" />
-              <span>
-                {selectedMode === 'campaign'
-                  ? 'Iniciar Campanha (1 Jogador)'
-                  : selectedMode === 'duel_p2'
-                    ? 'Iniciar Duelo 2 Jogadores (Tela Dividida)'
-                    : 'Iniciar Co-op 2 Jogadores (Tela Dividida)'}
-              </span>
-            </button>
+            <div className="space-y-2.5">
+              {entryError && (
+                <div className="rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-2 text-xs font-semibold text-red-200">
+                  {entryError}
+                </div>
+              )}
+              <div className="flex items-center justify-between rounded-lg border border-stone-800 bg-stone-900/70 px-3.5 py-2 text-xs">
+                <span className="text-stone-400">Taxa de Entrada Competitiva</span>
+                <span className="font-mono font-bold text-amber-400">{entryFee.displayLabel}</span>
+              </div>
+              <button
+                type="button"
+                disabled={startingEntry}
+                onClick={() => void handleStartBattle()}
+                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-lg bg-amber-500 px-6 py-3.5 text-sm font-bold text-stone-950 transition-colors hover:bg-amber-400 active:scale-[0.99] disabled:opacity-60"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                <span>
+                  {startingEntry
+                    ? 'Validando entrada...'
+                    : selectedMode === 'campaign'
+                      ? `Iniciar Campanha · ${entryFee.displayLabel}`
+                      : selectedMode === 'duel_p2'
+                        ? `Iniciar Duelo P2 · ${entryFee.displayLabel}`
+                        : `Iniciar Co-op P2 · ${entryFee.displayLabel}`}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

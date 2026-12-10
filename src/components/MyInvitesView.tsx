@@ -5,6 +5,7 @@ import {
   Gift,
   Instagram,
   LogIn,
+  Mail,
   Play,
   RefreshCw,
   RotateCcw,
@@ -15,6 +16,13 @@ import {
   X,
 } from 'lucide-react';
 import { formatGameNameByLang, useI18n } from '../lib/i18n';
+import {
+  type InviteGameKey,
+  type RegisteredInviteCandidate,
+  buildDirectRoomLink,
+  fetchRegisteredPlayersForInvite,
+  sendInviteEmailViaEdgeFunction,
+} from '../lib/inviteEmail';
 import { useSocial } from '../lib/socialContext';
 import type { OnlineGameType, ReferralOverview, RoomInviteItem, User } from '../types';
 import { buildInviteUrl, trackInviteShare } from './InviteModal';
@@ -28,6 +36,8 @@ interface MyInvitesViewProps {
 }
 
 const GAME_CHOICES: OnlineGameType[] = ['dama', 'xadrez', 'velha', 'corrida', 'downhill', 'domino', 'truco'];
+const DIRECT_EMAIL_GAMES: InviteGameKey[] = ['dama', 'damas_turcas', 'velha', 'xadrez', 'f1', 'corrida', 'domino', 'truco'];
+const ONLINE_GAME_SET = new Set<string>(GAME_CHOICES);
 
 export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
   token,
@@ -36,14 +46,31 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
   onOpenInviteModal,
 }) => {
   const { lang, t } = useI18n();
-  const { invites, acceptRoomInvite, declineRoomInvite, inviteBack } = useSocial();
+  const { invites, onlinePlayers, sendRoomInvite, acceptRoomInvite, declineRoomInvite, inviteBack } = useSocial();
 
   const [inviteTab, setInviteTab] = useState<'incoming' | 'outgoing'>('incoming');
   const [inviteBackOpenId, setInviteBackOpenId] = useState<string | null>(null);
+  const [registeredPlayers, setRegisteredPlayers] = useState<RegisteredInviteCandidate[]>([]);
+  const [loadingRegistered, setLoadingRegistered] = useState(false);
+  const [playerPickerId, setPlayerPickerId] = useState<string | null>(null);
+  const [sendingEmailToId, setSendingEmailToId] = useState<string | null>(null);
+  const [recentlyEmailed, setRecentlyEmailed] = useState<Record<string, boolean>>({});
+  const [emailStatusNote, setEmailStatusNote] = useState<string | null>(null);
   const [data, setData] = useState<ReferralOverview | null>(null);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [instaCopied, setInstaCopied] = useState(false);
+
+  const loadRegisteredPlayers = useCallback(async () => {
+    if (!user) return;
+    setLoadingRegistered(true);
+    try {
+      const list = await fetchRegisteredPlayersForInvite(user.id, 15);
+      setRegisteredPlayers(list);
+    } finally {
+      setLoadingRegistered(false);
+    }
+  }, [user]);
 
   const loadReferrals = useCallback(async () => {
     if (!token || !user || user.role === 'admin') return;
@@ -66,6 +93,10 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
   useEffect(() => {
     void loadReferrals();
   }, [loadReferrals]);
+
+  useEffect(() => {
+    void loadRegisteredPlayers();
+  }, [loadRegisteredPlayers]);
 
   const incomingInvites = invites.filter((i) => i.direction === 'incoming');
   const outgoingInvites = invites.filter((i) => i.direction === 'outgoing');
@@ -110,6 +141,80 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
     inviteBack(inv, gameType);
     setInviteBackOpenId(null);
   }
+
+  async function handleInvitePlayerByEmail(
+    target: { id: string; name: string; language: string; avatarUrl?: string | null },
+    gameType: InviteGameKey,
+  ) {
+    if (!user || !token) {
+      onRequireLogin();
+      return;
+    }
+    setSendingEmailToId(target.id);
+    setEmailStatusNote(null);
+    const gameLabel = formatGameNameByLang(gameType, lang);
+
+    try {
+      if (ONLINE_GAME_SET.has(gameType)) {
+        // sendRoomInvite dispatches both live WS invite and send-invite-email Edge Function
+        sendRoomInvite(
+          {
+            id: target.id,
+            name: target.name,
+            avatarUrl: target.avatarUrl || undefined,
+          },
+          gameType as OnlineGameType,
+        );
+      } else {
+        await sendInviteEmailViaEdgeFunction({
+          senderName: user.name || 'Jogador',
+          recipientId: target.id,
+          gameType,
+          gameName: gameLabel,
+          roomLink: buildDirectRoomLink(gameType),
+        });
+      }
+
+      setPlayerPickerId(null);
+      setRecentlyEmailed((prev) => ({ ...prev, [target.id]: true }));
+      setEmailStatusNote(
+        `Convite de ${gameLabel} enviado para ${target.name} (notificação por e-mail traduzida para ${target.language.toUpperCase()}).`,
+      );
+      window.setTimeout(() => {
+        setRecentlyEmailed((prev) => ({ ...prev, [target.id]: false }));
+      }, 4000);
+    } finally {
+      setSendingEmailToId(null);
+    }
+  }
+
+  const onlineIdsSet = new Set(onlinePlayers.map((p) => p.id));
+  const combinedDirectory: Array<{
+    id: string;
+    name: string;
+    language: string;
+    avatarUrl: string | null;
+    isOnline: boolean;
+  }> = [
+    ...onlinePlayers
+      .filter((p) => !user || p.id !== user.id)
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        language: p.lang || 'pt',
+        avatarUrl: p.avatarUrl || null,
+        isOnline: true,
+      })),
+    ...registeredPlayers
+      .filter((p) => !onlineIdsSet.has(p.id) && (!user || p.id !== user.id))
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        language: p.language || 'pt',
+        avatarUrl: p.avatarUrl,
+        isOnline: false,
+      })),
+  ];
 
   return (
     <section className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
@@ -310,6 +415,124 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Invite Online & Registered Players by Multilingual Email */}
+      {user && token && (
+        <div className="mt-6 rounded-xl border border-zinc-800 bg-[#0D0D0F] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-4">
+            <div className="flex items-center gap-2.5">
+              <Mail className="h-5 w-5 text-[#FACC15]" />
+              <div>
+                <h2 className="font-display text-xl font-extrabold tracking-wide text-white uppercase sm:text-2xl">
+                  Convidar Jogadores Online e Cadastrados
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  O convite é enviado por e-mail automaticamente no idioma preferido de cada jogador.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadRegisteredPlayers()}
+              className="flex min-h-[36px] items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs font-bold text-zinc-200 hover:bg-zinc-900"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 text-[#FACC15] ${loadingRegistered ? 'animate-spin' : ''}`} />
+              <span>Atualizar</span>
+            </button>
+          </div>
+
+          {emailStatusNote && (
+            <div className="mt-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-emerald-300">
+              {emailStatusNote}
+            </div>
+          )}
+
+          {combinedDirectory.length === 0 ? (
+            <div className="mt-4 rounded-lg border border-zinc-800 bg-zinc-950 p-5 text-center text-xs text-zinc-400">
+              {loadingRegistered
+                ? 'Carregando jogadores cadastrados...'
+                : 'Nenhum outro jogador cadastrado disponível no momento.'}
+            </div>
+          ) : (
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {combinedDirectory.slice(0, 12).map((player) => {
+                const pickerOpen = playerPickerId === player.id;
+                const sentNow = Boolean(recentlyEmailed[player.id]);
+                const isSending = sendingEmailToId === player.id;
+                return (
+                  <div
+                    key={player.id}
+                    className="rounded-xl border border-zinc-800 bg-zinc-950 p-3.5 transition-colors hover:border-[#FACC15]/40"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <div className="relative h-10 w-10 shrink-0">
+                          {player.avatarUrl ? (
+                            <img
+                              src={player.avatarUrl}
+                              alt={player.name}
+                              className="h-10 w-10 rounded-full object-cover ring-2 ring-zinc-800"
+                            />
+                          ) : (
+                            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-zinc-800 text-xs font-extrabold text-[#FACC15]">
+                              {player.name.slice(0, 2).toUpperCase()}
+                            </div>
+                          )}
+                          <span
+                            className={`absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full ring-2 ring-zinc-950 ${
+                              player.isOnline ? 'bg-emerald-400' : 'bg-zinc-500'
+                            }`}
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-bold text-white">{player.name}</div>
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[10px]">
+                            <span className={player.isOnline ? 'font-bold text-emerald-400' : 'text-zinc-400'}>
+                              {player.isOnline ? 'Online' : 'Cadastrado'}
+                            </span>
+                            <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono font-bold text-[#FACC15]">
+                              {player.language.toUpperCase()}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={() => setPlayerPickerId((prev) => (prev === player.id ? null : player.id))}
+                        className={`shrink-0 rounded-lg px-3 py-1.5 text-[11px] font-extrabold uppercase transition-colors ${
+                          sentNow
+                            ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                            : 'bg-[#FACC15] text-black hover:bg-[#EAB308]'
+                        }`}
+                      >
+                        {sentNow ? 'Enviado' : isSending ? '...' : 'Convidar'}
+                      </button>
+                    </div>
+
+                    {pickerOpen && (
+                      <div className="mt-3 flex flex-wrap gap-1.5 border-t border-zinc-800 pt-2.5">
+                        {DIRECT_EMAIL_GAMES.map((g) => (
+                          <button
+                            key={g}
+                            type="button"
+                            disabled={isSending}
+                            onClick={() => void handleInvitePlayerByEmail(player, g)}
+                            className="rounded-md border border-[#FACC15]/40 bg-[#FACC15]/10 px-2 py-1 text-[10px] font-extrabold text-[#FACC15] uppercase transition-colors hover:bg-[#FACC15] hover:text-black"
+                          >
+                            {formatGameNameByLang(g, lang)}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Referral Link & Friends Section */}
       {!user || !token ? (

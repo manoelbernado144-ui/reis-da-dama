@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Check, Copy, Crown, Users } from 'lucide-react';
 import { playGoalSound, playKickSound, playWhistleSound } from '../lib/audio';
 import { useCurrency } from '../lib/currency';
+import { notifyRegisteredPlayersRoomCreated } from '../lib/inviteEmail';
+import { entrarNaPartida } from '../lib/matchEntry';
 import { useI18n } from '../lib/i18n';
 import {
   computeHouseCommissionBrl,
@@ -136,7 +138,7 @@ export const DamaGame: React.FC<DamaGameProps> = ({
   onBalanceChanged,
   onRefreshUser,
 }) => {
-  const { currency, exchangeRate, formatMoney } = useCurrency();
+  const { currency, exchangeRate, usdRates, formatMoney } = useCurrency();
   const { t } = useI18n();
   const [wsConnected, setWsConnected] = useState(false);
   const [openRooms, setOpenRooms] = useState<RoomSummary[]>([]);
@@ -316,15 +318,6 @@ export const DamaGame: React.FC<DamaGameProps> = ({
   async function createDamaRoomWithRpc(targetStakeCents: number) {
     const currentToken = tokenRef.current;
     const currentUser = userRef.current;
-    if (!currentToken || !currentUser) {
-      setError('Sem aposta não entra na partida. Faça login para jogar Dama.');
-      onRequireLogin();
-      return;
-    }
-    if (!currentUser.rulesAcceptedAt) {
-      onRequireRules?.();
-      return;
-    }
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
       setError('Conectando ao servidor...');
       return;
@@ -332,27 +325,32 @@ export const DamaGame: React.FC<DamaGameProps> = ({
     if (betPendingRef.current) return;
 
     const stakeCurrency = currency === 'BRL' ? 'BRL' : 'USD';
-    const minRequiredBrlCents =
-      stakeCurrency === 'USD' ? Math.round(500 * exchangeRate) - 2 : 200;
-    if (!Number.isInteger(targetStakeCents) || targetStakeCents < minRequiredBrlCents) {
-      setError(
-        stakeCurrency === 'USD'
-          ? 'Valor mínimo de entrada em Dólar é US$ 5.00.'
-          : 'Valor mínimo de entrada em Real é R$ 2,00.',
-      );
-      return;
-    }
 
     betPendingRef.current = true;
     setBetLoading(true);
     setError(null);
     try {
-      const charge = await chargeStakeViaRpc(targetStakeCents);
-      if (!charge.ok) {
-        setError(
-          charge.error ||
-            `Saldo insuficiente para apostar ${formatMoney(targetStakeCents)}. Recarregue sua carteira.`,
-        );
+      const entry = await entrarNaPartida({
+        gameId: 'dama',
+        gameLabel: 'Dama',
+        action: 'create',
+        user: currentUser,
+        // Omit token so server.ts logs the Dama rpcStakePaid transaction once without duplication
+        token: null,
+        currency,
+        exchangeRate,
+        usdRates,
+        stakeBrlCents: targetStakeCents,
+        debitViaSupabase: true,
+        requireRules: true,
+        onRequireLogin,
+        onRequireRules,
+        onOpenWallet,
+        onBalanceChanged: (nextCents) => onBalanceChangedRef.current(nextCents),
+        onRefreshUser: () => onRefreshUserRef.current(),
+      });
+      if (!entry.ok) {
+        if (entry.error) setError(entry.error);
         return;
       }
 
@@ -366,11 +364,11 @@ export const DamaGame: React.FC<DamaGameProps> = ({
           type: 'room:create',
           gameType: 'dama',
           mode: 'online',
-          stakeCents: targetStakeCents,
+          stakeCents: entry.chargedBrlCents,
           stakeCurrency,
           token: currentToken,
-          rpcStakePaid: targetStakeCents > 0,
-          rpcNewBalanceCents: charge.newBalanceCents,
+          rpcStakePaid: entry.chargedBrlCents > 0,
+          rpcNewBalanceCents: entry.newBalanceCents,
         }),
       );
     } finally {
@@ -436,12 +434,27 @@ export const DamaGame: React.FC<DamaGameProps> = ({
           : Number(targetRoom?.stakeCents || 0);
 
       if (targetStakeCents > 0) {
-        const charge = await chargeStakeViaRpc(targetStakeCents);
-        if (!charge.ok) {
-          setError(
-            charge.error ||
-              `Saldo insuficiente para apostar ${formatMoney(targetStakeCents)}. Recarregue sua carteira.`,
-          );
+        const entry = await entrarNaPartida({
+          gameId: 'dama',
+          gameLabel: 'Dama',
+          action: 'join',
+          user: currentUser,
+          token: null,
+          currency,
+          exchangeRate,
+          usdRates,
+          stakeBrlCents: targetStakeCents,
+          debitViaSupabase: true,
+          requireRules: true,
+          roomCode: trimmed,
+          onRequireLogin,
+          onRequireRules,
+          onOpenWallet,
+          onBalanceChanged: (nextCents) => onBalanceChangedRef.current(nextCents),
+          onRefreshUser: () => onRefreshUserRef.current(),
+        });
+        if (!entry.ok) {
+          if (entry.error) setError(entry.error);
           return;
         }
 
@@ -457,8 +470,8 @@ export const DamaGame: React.FC<DamaGameProps> = ({
             code: trimmed,
             token: currentToken,
             rpcStakePaid: true,
-            rpcStakeCents: targetStakeCents,
-            rpcNewBalanceCents: charge.newBalanceCents,
+            rpcStakeCents: entry.chargedBrlCents,
+            rpcNewBalanceCents: entry.newBalanceCents,
           }),
         );
       } else {
@@ -540,6 +553,16 @@ export const DamaGame: React.FC<DamaGameProps> = ({
             onBalanceChangedRef.current(msg.userBalanceCents);
           }
           if (msg.room.status === 'playing') playWhistleSound();
+          if (msg.slot === 1 && msg.room.status === 'waiting' && userRef.current) {
+            void notifyRegisteredPlayersRoomCreated({
+              senderUserId: userRef.current.id,
+              senderName: userRef.current.name || 'Jogador',
+              gameType: 'dama',
+              gameName: 'Dama',
+              roomCode: msg.room.code,
+              stakeBrlCents: msg.room.stakeCents,
+            });
+          }
         } else if (msg.type === 'match:started' && msg.room && msg.room.gameType === 'dama') {
           setSelectedSq(null);
           setRoom(msg.room);

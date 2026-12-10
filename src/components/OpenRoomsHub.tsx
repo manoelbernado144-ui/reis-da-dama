@@ -8,6 +8,7 @@ import {
   getGlobalStakePresets,
 } from '../lib/globalBetting';
 import { formatGameNameByLang, useI18n } from '../lib/i18n';
+import { entrarNaPartida } from '../lib/matchEntry';
 import {
   type OnlineGameType,
   type PlayMode,
@@ -43,15 +44,15 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
   onRequireRules,
   onOpenWallet,
 }) => {
-  const { currency, exchangeRate, formatMoney } = useCurrency();
+  const { currency, exchangeRate, usdRates, formatMoney } = useCurrency();
   const { lang, t } = useI18n();
   const stakePresets = useMemo(
-    () => getGlobalStakePresets(currency, exchangeRate),
-    [currency, exchangeRate],
+    () => getGlobalStakePresets(currency, exchangeRate, usdRates),
+    [currency, exchangeRate, usdRates],
   );
   const minStakeInfo = useMemo(
-    () => getGlobalMinStakeCents(currency, exchangeRate),
-    [currency, exchangeRate],
+    () => getGlobalMinStakeCents(currency, exchangeRate, usdRates),
+    [currency, exchangeRate, usdRates],
   );
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -117,31 +118,56 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
     gameFilter === 'all' ? true : r.gameType === gameFilter,
   );
 
-  function handleClickCreate() {
+  async function handleClickCreate() {
     setFeedbackError(null);
-    if (!user || !token) {
-      onRequireLogin();
+    const entry = await entrarNaPartida({
+      gameId: selectedGame,
+      gameLabel: formatGameNameByLang(selectedGame, lang),
+      action: 'create',
+      user,
+      token,
+      currency,
+      exchangeRate,
+      usdRates,
+      stakeBrlCents: selectedStakeCents,
+      debitViaSupabase: false,
+      requireRules: true,
+      onRequireLogin,
+      onRequireRules,
+      onOpenWallet,
+    });
+    if (!entry.ok) {
+      if (entry.error) setFeedbackError(entry.error);
       return;
     }
-    if (!user.rulesAcceptedAt) {
-      onRequireRules();
-      return;
-    }
-    onCreateRoom(selectedGame, selectedStakeCents);
+    onCreateRoom(selectedGame, entry.chargedBrlCents);
   }
 
-  function handleClickJoin(room: RoomSummary) {
+  async function handleClickJoin(room: RoomSummary) {
     setFeedbackError(null);
-    if (!user || !token) {
-      onRequireLogin();
-      return;
-    }
-    if (!user.rulesAcceptedAt) {
-      onRequireRules();
-      return;
-    }
-    if (room.hostUserId && room.hostUserId === user.id) {
+    if (user && room.hostUserId && room.hostUserId === user.id) {
       setFeedbackError(t('rooms.yourRoom'));
+      return;
+    }
+    const entry = await entrarNaPartida({
+      gameId: room.gameType,
+      gameLabel: formatGameNameByLang(room.gameType, lang),
+      action: 'join',
+      user,
+      token,
+      currency,
+      exchangeRate,
+      usdRates,
+      stakeBrlCents: room.stakeCents,
+      debitViaSupabase: false,
+      requireRules: true,
+      roomCode: room.code,
+      onRequireLogin,
+      onRequireRules,
+      onOpenWallet,
+    });
+    if (!entry.ok) {
+      if (entry.error) setFeedbackError(entry.error);
       return;
     }
     onJoinRoom(room);
@@ -281,7 +307,12 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
                         {(() => {
-                          const dual = formatDualGlobalCents(room.stakeCents, currency, exchangeRate);
+                          const dual = formatDualGlobalCents(
+                            room.stakeCents,
+                            currency,
+                            exchangeRate,
+                            usdRates,
+                          );
                           return (
                             <>
                               <strong className="font-mono-num text-emerald-400">
@@ -400,11 +431,17 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
 
             {(() => {
               const breakdown = computeGlobalPayoutBreakdownCents(selectedStakeCents, 2);
-              const entryDual = formatDualGlobalCents(selectedStakeCents, currency, exchangeRate);
+              const entryDual = formatDualGlobalCents(
+                selectedStakeCents,
+                currency,
+                exchangeRate,
+                usdRates,
+              );
               const winDual = formatDualGlobalCents(
                 breakdown.winnerPayoutCents,
                 currency,
                 exchangeRate,
+                usdRates,
               );
               return (
                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800/90 bg-zinc-950 px-3 py-2 text-[11px] text-zinc-400">
@@ -440,7 +477,12 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
                   <span>
                     {t('rooms.createBtn', {
                       game: formatGameNameByLang(selectedGame, lang),
-                      stake: formatDualGlobalCents(selectedStakeCents, currency, exchangeRate).primary,
+                      stake: formatDualGlobalCents(
+                        selectedStakeCents,
+                        currency,
+                        exchangeRate,
+                        usdRates,
+                      ).primary,
                     })}
                   </span>
                 </button>

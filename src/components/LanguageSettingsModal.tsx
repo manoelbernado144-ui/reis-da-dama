@@ -1,9 +1,9 @@
 import React from 'react';
 import { Check, Coins, Globe, Languages, X } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
+import { SUPPORTED_CURRENCIES } from '../lib/format';
 import { LANGUAGE_OPTIONS, useI18n } from '../lib/i18n';
 import { saveUserLocalePreferencesToSupabase } from '../lib/supabase';
-import type { CurrencyCode } from '../types';
 
 interface LanguageSettingsModalProps {
   open: boolean;
@@ -11,26 +11,22 @@ interface LanguageSettingsModalProps {
   onClose: () => void;
 }
 
-const CURRENCY_OPTIONS: Array<{
-  code: CurrencyCode;
-  symbol: string;
-  label: string;
-}> = [
-  { code: 'BRL', symbol: 'R$', label: 'Brazilian Real (BRL)' },
-  { code: 'USD', symbol: 'US$', label: 'US Dollar (USD)' },
-  { code: 'EUR', symbol: '€', label: 'Euro (EUR)' },
-  { code: 'GBP', symbol: '£', label: 'British Pound (GBP)' },
-];
-
 export const LanguageSettingsModal: React.FC<LanguageSettingsModalProps> = ({
   open,
   token,
   onClose,
 }) => {
   const { lang, countryCode, setLanguage, autoTranslate, setAutoTranslate, t } = useI18n();
-  const { currency, exchangeRate, setCurrencyPreference, setLocaleCurrency } = useCurrency();
+  const { currency, exchangeRate, usdRates, setCurrencyPreference, setLocaleCurrency } = useCurrency();
 
   if (!open) return null;
+
+  const rateNote =
+    currency === 'BRL'
+      ? `1 USD ≈ R$ ${exchangeRate.toFixed(2)}`
+      : currency === 'USD'
+        ? `1 USD ≈ R$ ${exchangeRate.toFixed(2)}`
+        : `1 USD ≈ ${usdRates[currency]} ${currency}`;
 
   return (
     <div
@@ -62,20 +58,18 @@ export const LanguageSettingsModal: React.FC<LanguageSettingsModalProps> = ({
           </button>
         </div>
 
-        {/* Display Currency Switcher (BRL / USD / EUR / GBP) */}
+        {/* Display Currency Switcher (Global Multi-Currency) */}
         <div className="mt-4 rounded-xl border border-zinc-800 bg-zinc-950 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold text-white">
               <Coins className="h-4 w-4 text-[#FACC15]" />
               <span>{t('settings.currencySection')}</span>
             </div>
-            <span className="font-mono text-xs text-zinc-400 tabular-nums">
-              1 USD ≈ R$ {exchangeRate.toFixed(2)}
-            </span>
+            <span className="font-mono text-xs text-zinc-400 tabular-nums">{rateNote}</span>
           </div>
           <p className="mt-1 text-[11px] text-zinc-400">{t('settings.currencyHint')}</p>
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            {CURRENCY_OPTIONS.map((opt) => {
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {SUPPORTED_CURRENCIES.map((opt) => {
               const active = currency === opt.code;
               return (
                 <button
@@ -89,16 +83,16 @@ export const LanguageSettingsModal: React.FC<LanguageSettingsModalProps> = ({
                       currency: opt.code,
                     });
                   }}
-                  className={`flex min-h-[46px] items-center justify-between rounded-xl border px-3.5 py-2 text-left transition-colors ${
+                  className={`flex min-h-[44px] items-center justify-between rounded-xl border px-3 py-2 text-left transition-colors ${
                     active
                       ? 'border-[#FACC15] bg-[#FACC15] text-black'
                       : 'border-zinc-800 bg-[#0D0D0F] text-zinc-100 hover:border-[#FACC15]/50 hover:bg-zinc-900'
                   }`}
                 >
-                  <span className="truncate text-xs font-bold sm:text-sm">
-                    {opt.symbol} · {opt.label}
+                  <span className="truncate text-xs font-bold">
+                    {opt.flag} {opt.code} ({opt.symbol})
                   </span>
-                  {active && <Check className="ml-2 h-4 w-4 shrink-0" />}
+                  {active && <Check className="ml-1.5 h-3.5 w-3.5 shrink-0" />}
                 </button>
               );
             })}

@@ -3,6 +3,7 @@ import {
   Award,
   Camera,
   Check,
+  Coins,
   Copy,
   Globe,
   History,
@@ -15,10 +16,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
-import { formatBrl } from '../lib/format';
+import { SUPPORTED_CURRENCIES, formatBrl } from '../lib/format';
 import { getDateLocaleForLang, useI18n } from '../lib/i18n';
-import { supabase } from '../lib/supabase';
-import type { MatchHistoryRecord, User } from '../types';
+import { saveUserLocalePreferencesToSupabase, supabase } from '../lib/supabase';
+import type { CurrencyCode, MatchHistoryRecord, User } from '../types';
 import { BADGE_META, PlayerAvatar, PlayerBadge, normalizeBadgeTier } from './PlayerBadge';
 
 interface PlayerProfileViewProps {
@@ -103,7 +104,7 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
   onLogout,
   onOpenLanguageSettings,
 }) => {
-  const { currency, formatMoney } = useCurrency();
+  const { currency, countryCode, setCurrencyPreference, formatMoney } = useCurrency();
   const { lang, currentOption, t } = useI18n();
   const dateLocale = getDateLocaleForLang(lang);
   const [subTab, setSubTab] = useState<'perfil' | 'historico'>('perfil');
@@ -445,7 +446,7 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
           {/* Stats & Balance Grid */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-xl border border-[#FACC15]/40 bg-[#0D0D0F] p-5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold tracking-wider text-[#FACC15] uppercase">
                   {t('profile.balanceCardTitle', { currency })}
                 </span>
@@ -459,10 +460,33 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
                   Supabase: {formatBrl(unifiedBalanceCents)}
                 </div>
               )}
+              <div className="mt-2.5 flex items-center gap-1.5">
+                <Coins className="h-3.5 w-3.5 shrink-0 text-[#FACC15]" />
+                <select
+                  aria-label={t('settings.currencySection')}
+                  value={currency}
+                  onChange={(e) => {
+                    const nextCurr = e.target.value as CurrencyCode;
+                    setCurrencyPreference(nextCurr);
+                    void saveUserLocalePreferencesToSupabase({
+                      lang,
+                      countryCode,
+                      currency: nextCurr,
+                    });
+                  }}
+                  className="w-full rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] font-bold text-zinc-100 focus:border-[#FACC15] focus:outline-none"
+                >
+                  {SUPPORTED_CURRENCIES.map((opt) => (
+                    <option key={opt.code} value={opt.code}>
+                      {opt.flag} {opt.code} · {opt.symbol}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <button
                 type="button"
                 onClick={() => onOpenWallet('deposit')}
-                className="mt-2 text-[11px] font-bold text-[#FACC15] hover:underline"
+                className="mt-2.5 text-[11px] font-bold text-[#FACC15] hover:underline"
               >
                 {t('profile.walletLink')}
               </button>

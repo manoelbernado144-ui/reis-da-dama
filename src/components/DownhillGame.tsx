@@ -13,6 +13,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
+import { entrarNaPartida } from '../lib/matchEntry';
 import {
   DownhillEngine,
   getDownhillMinimapData,
@@ -92,7 +93,7 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
   onBalanceChanged,
   onRefreshUser,
 }) => {
-  const { currency, formatMoney } = useCurrency();
+  const { currency, exchangeRate, usdRates, formatMoney } = useCurrency();
   const { t } = useI18n();
   const minimap = useMemo(() => getDownhillMinimapData(), []);
 
@@ -205,6 +206,7 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
           setError(msg.error);
           setErrorCode(msg.code || null);
           if (msg.code === 'RULES_REQUIRED') onRequireRules?.();
+          else if (msg.code === 'INSUFFICIENT_BALANCE') onOpenWallet();
         } else if (msg.type === 'room:joined' && msg.room && msg.room.gameType === 'downhill') {
           setError(null);
           setErrorCode(null);
@@ -473,13 +475,26 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
     setTouchState((prev) => (prev[key] === active ? prev : { ...prev, [key]: active }));
   }, []);
 
-  function handleCreateRoom() {
-    if (!token || !user) {
-      onRequireLogin();
-      return;
-    }
-    if (!user.rulesAcceptedAt) {
-      onRequireRules?.();
+  async function handleCreateRoom() {
+    const entry = await entrarNaPartida({
+      gameId: 'downhill',
+      gameLabel: 'Downhill 3D',
+      action: 'create',
+      user,
+      token,
+      currency,
+      exchangeRate,
+      usdRates,
+      stakeBrlCents: stakeCents,
+      debitViaSupabase: false,
+      requireRules: true,
+      onRequireLogin,
+      onRequireRules,
+      onOpenWallet,
+    });
+    if (!entry.ok) {
+      if (entry.error) setError(entry.error);
+      setErrorCode(entry.insufficient ? 'INSUFFICIENT_BALANCE' : null);
       return;
     }
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
@@ -493,25 +508,40 @@ export const DownhillGame: React.FC<DownhillGameProps> = ({
         type: 'room:create',
         gameType: 'downhill',
         mode: 'online',
-        stakeCents,
+        stakeCents: entry.chargedBrlCents,
         stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
         token,
       })
     );
   }
 
-  function handleJoinRoom(codeToJoin: string) {
-    if (!token || !user) {
-      onRequireLogin();
-      return;
-    }
-    if (!user.rulesAcceptedAt) {
-      onRequireRules?.();
-      return;
-    }
+  async function handleJoinRoom(codeToJoin: string) {
     const clean = codeToJoin.trim().toUpperCase();
     if (clean.length < 4) {
       setError('Informe o código de 4 dígitos da sala.');
+      return;
+    }
+    const matchedRoom = openRooms.find((r) => r.code.toUpperCase() === clean);
+    const entry = await entrarNaPartida({
+      gameId: 'downhill',
+      gameLabel: 'Downhill 3D',
+      action: 'join',
+      user,
+      token,
+      currency,
+      exchangeRate,
+      usdRates,
+      stakeBrlCents: matchedRoom?.stakeCents,
+      debitViaSupabase: false,
+      requireRules: true,
+      roomCode: clean,
+      onRequireLogin,
+      onRequireRules,
+      onOpenWallet,
+    });
+    if (!entry.ok) {
+      if (entry.error) setError(entry.error);
+      setErrorCode(entry.insufficient ? 'INSUFFICIENT_BALANCE' : null);
       return;
     }
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {

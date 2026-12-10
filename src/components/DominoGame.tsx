@@ -22,6 +22,7 @@ import {
   playWhistleSound,
 } from '../lib/audio';
 import { useCurrency } from '../lib/currency';
+import { entrarNaPartida } from '../lib/matchEntry';
 import {
   type DominoBoardTile,
   type DominoBubbleMessage,
@@ -396,7 +397,7 @@ export const DominoGame: React.FC<DominoGameProps> = ({
   onBalanceChanged,
   onRefreshUser,
 }) => {
-  const { currency, formatMoney } = useCurrency();
+  const { currency, exchangeRate, usdRates, formatMoney } = useCurrency();
   const { lang, currentOption, t } = useI18n();
 
   const [selectedMode, setSelectedMode] = useState<DominoMode>('1v1');
@@ -526,6 +527,8 @@ export const DominoGame: React.FC<DominoGameProps> = ({
         setStatusError(errText);
         if (data.code === 'RULES_REQUIRED' && onRequireRules) {
           onRequireRules();
+        } else if (data.code === 'INSUFFICIENT_BALANCE') {
+          onOpenWallet();
         }
       } else if (data.type === 'auth:banned') {
         const errText = typeof data.error === 'string' ? data.error : 'Conta suspensa.';
@@ -680,15 +683,26 @@ export const DominoGame: React.FC<DominoGameProps> = ({
     return () => window.clearTimeout(timer);
   }, [soloActive, soloState, soloSeats, showBubbleForSlot]);
 
-  const handleCreateRoom = () => {
+  const handleCreateRoom = async () => {
     setStatusError(null);
-    if (!user || !token) {
-      onRequireLogin();
-      return;
-    }
-    if (user.balanceCents < selectedStakeCents) {
-      setStatusError(`Saldo insuficiente para apostar ${formatMoney(selectedStakeCents)}. Recarregue sua carteira.`);
-      onOpenWallet();
+    const entry = await entrarNaPartida({
+      gameId: 'domino',
+      gameLabel: 'Dominó Online',
+      action: 'create',
+      user,
+      token,
+      currency,
+      exchangeRate,
+      usdRates,
+      stakeBrlCents: selectedStakeCents,
+      debitViaSupabase: false,
+      requireRules: true,
+      onRequireLogin,
+      onRequireRules,
+      onOpenWallet,
+    });
+    if (!entry.ok) {
+      if (entry.error) setStatusError(entry.error);
       return;
     }
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
@@ -701,7 +715,7 @@ export const DominoGame: React.FC<DominoGameProps> = ({
         token,
         gameType: 'domino',
         dominoMode: selectedMode,
-        stakeCents: selectedStakeCents,
+        stakeCents: entry.chargedBrlCents,
         stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
         mode: 'online',
         lang,
@@ -709,15 +723,33 @@ export const DominoGame: React.FC<DominoGameProps> = ({
     );
   };
 
-  const handleJoinRoom = (code: string) => {
+  const handleJoinRoom = async (code: string) => {
     setStatusError(null);
     const clean = code.trim();
     if (!clean) {
       setStatusError('Digite o código de 4 dígitos da mesa.');
       return;
     }
-    if (!user || !token) {
-      onRequireLogin();
+    const matchedRoom = openRooms.find((r) => r.code === clean || r.id === clean);
+    const entry = await entrarNaPartida({
+      gameId: 'domino',
+      gameLabel: 'Dominó Online',
+      action: 'join',
+      user,
+      token,
+      currency,
+      exchangeRate,
+      usdRates,
+      stakeBrlCents: matchedRoom?.stakeCents,
+      debitViaSupabase: false,
+      requireRules: true,
+      roomCode: clean,
+      onRequireLogin,
+      onRequireRules,
+      onOpenWallet,
+    });
+    if (!entry.ok) {
+      if (entry.error) setStatusError(entry.error);
       return;
     }
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {

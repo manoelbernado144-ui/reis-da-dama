@@ -19,7 +19,20 @@ export type OnlineGameType = 'dama' | 'velha' | 'xadrez' | 'corrida' | 'downhill
 
 export const STAKE_OPTIONS_CENTS = [200, 500, 1000, 2000, 5000, 10000] as const;
 
-export type CurrencyCode = 'BRL' | 'USD' | 'EUR' | 'GBP';
+export type CurrencyCode =
+  | 'BRL'
+  | 'USD'
+  | 'EUR'
+  | 'GBP'
+  | 'ARS'
+  | 'MXN'
+  | 'CAD'
+  | 'AUD'
+  | 'CLP'
+  | 'COP'
+  | 'PEN'
+  | 'CHF'
+  | 'JPY';
 
 export type LangCode =
   | 'pt'

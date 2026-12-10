@@ -64,16 +64,42 @@ Deno.serve(async (req: Request) => {
       }
     }
 
+    const ALLOWED_CURRENCIES = new Set([
+      'BRL', 'USD', 'EUR', 'GBP', 'ARS', 'MXN', 'CAD', 'AUD', 'CLP', 'COP', 'PEN', 'CHF', 'JPY',
+    ]);
+    const ZERO_DECIMAL_CURRENCIES = new Set(['JPY', 'CLP']);
+
     const body = (await req.json().catch(() => ({}))) as {
       valor?: unknown;
+      currency_code?: unknown;
+      moeda?: unknown;
       return_url?: unknown;
       email?: unknown;
     };
 
+    const rawCurr =
+      typeof body.currency_code === 'string' && body.currency_code.trim()
+        ? body.currency_code.trim().toUpperCase()
+        : typeof body.moeda === 'string' && body.moeda.trim()
+          ? body.moeda.trim().toUpperCase()
+          : 'USD';
+    const currencyCode = ALLOWED_CURRENCIES.has(rawCurr) ? rawCurr : 'USD';
+    const isZeroDecimal = ZERO_DECIMAL_CURRENCIES.has(currencyCode);
+
     const valorNum = Number(body.valor);
-    if (!Number.isFinite(valorNum) || valorNum < 2) {
-      return jsonResponse({ error: 'Valor mínimo US$ 2.00' }, 400);
+    if (!Number.isFinite(valorNum) || valorNum <= 0) {
+      return jsonResponse({ error: `Valor inválido para pagamento em ${currencyCode}.` }, 400);
     }
+    if (currencyCode === 'BRL' && valorNum < 2) {
+      return jsonResponse({ error: 'Valor mínimo R$ 2,00' }, 400);
+    }
+    if (currencyCode === 'USD' && valorNum < 5) {
+      return jsonResponse({ error: 'Valor mínimo US$ 5.00' }, 400);
+    }
+
+    const formattedValue = isZeroDecimal
+      ? String(Math.max(1, Math.round(valorNum)))
+      : valorNum.toFixed(2);
 
     const clientId = (Deno.env.get('PAYPAL_CLIENT_ID') || '').trim();
     const clientSecret = (Deno.env.get('PAYPAL_CLIENT_SECRET') || '').trim();
@@ -114,7 +140,7 @@ Deno.serve(async (req: Request) => {
         ? body.email.trim().toLowerCase().slice(0, 120)
         : undefined);
 
-    // 2) Cria o pedido do PayPal explicitamente em USD
+    // 2) Cria o pedido do PayPal dinamicamente na moeda selecionada pelo jogador (currency_code)
     const orderRes = await fetch(`${PAYPAL_API_BASE}/v2/checkout/orders`, {
       method: 'POST',
       headers: {
@@ -126,10 +152,10 @@ Deno.serve(async (req: Request) => {
         purchase_units: [
           {
             ...(emailTag ? { custom_id: emailTag } : {}),
-            description: `Recarga Reis da Dama (US$ ${valorNum.toFixed(2)})`,
+            description: `Recarga Reis da Dama (${currencyCode} ${formattedValue})`,
             amount: {
-              currency_code: 'USD',
-              value: valorNum.toFixed(2),
+              currency_code: currencyCode,
+              value: formattedValue,
             },
           },
         ],
@@ -162,8 +188,8 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({
       id: orderJson.id,
       status: orderJson.status || 'CREATED',
-      currency_code: 'USD',
-      valor: Number(valorNum.toFixed(2)),
+      currency_code: currencyCode,
+      valor: Number(formattedValue),
       approve_url: approveUrl,
     });
   } catch (err) {

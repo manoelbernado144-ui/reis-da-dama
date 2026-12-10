@@ -24,6 +24,7 @@ import {
   playWhistleSound,
 } from '../lib/audio';
 import { useCurrency } from '../lib/currency';
+import { entrarNaPartida } from '../lib/matchEntry';
 import { LANGUAGE_OPTIONS, useI18n } from '../lib/i18n';
 import {
   type TrucoBubbleMessage,
@@ -427,7 +428,7 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
   onBalanceChanged,
   onRefreshUser,
 }) => {
-  const { currency, formatMoney } = useCurrency();
+  const { currency, exchangeRate, usdRates, formatMoney } = useCurrency();
   const { lang, t } = useI18n();
 
   const myLiveFlag = useMemo(() => {
@@ -612,6 +613,8 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
         setStatusError(errText);
         if (data.code === 'RULES_REQUIRED' && onRequireRules) {
           onRequireRules();
+        } else if (data.code === 'INSUFFICIENT_BALANCE') {
+          onOpenWallet();
         }
       } else if (data.type === 'auth:banned') {
         const errText = typeof data.error === 'string' ? data.error : 'Conta suspensa.';
@@ -908,15 +911,25 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
     }
   };
 
-  const handleCreateRoom = () => {
-    if (!token || !user) {
-      onRequireLogin();
-      return;
-    }
-    if ((user.balanceCents || 0) < selectedStakeCents) {
-      setStatusError(
-        `Saldo insuficiente para apostar ${formatMoney(selectedStakeCents)}. Recarregue sua carteira para abrir a mesa.`,
-      );
+  const handleCreateRoom = async () => {
+    const entry = await entrarNaPartida({
+      gameId: 'truco',
+      gameLabel: 'Truco Mineiro',
+      action: 'create',
+      user,
+      token,
+      currency,
+      exchangeRate,
+      usdRates,
+      stakeBrlCents: selectedStakeCents,
+      debitViaSupabase: false,
+      requireRules: true,
+      onRequireLogin,
+      onRequireRules,
+      onOpenWallet,
+    });
+    if (!entry.ok) {
+      if (entry.error) setStatusError(entry.error);
       return;
     }
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
@@ -930,7 +943,7 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
         token,
         gameType: 'truco',
         trucoMode: selectedMode,
-        stakeCents: selectedStakeCents,
+        stakeCents: entry.chargedBrlCents,
         stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
         mode: 'online',
         lang,
@@ -938,14 +951,32 @@ export const TrucoGame: React.FC<TrucoGameProps> = ({
     );
   };
 
-  const handleJoinRoom = (codeToJoin: string) => {
-    if (!token || !user) {
-      onRequireLogin();
-      return;
-    }
+  const handleJoinRoom = async (codeToJoin: string) => {
     const clean = codeToJoin.trim().toUpperCase();
     if (!clean) {
       setStatusError('Informe o código da mesa de Truco.');
+      return;
+    }
+    const matchedRoom = openRooms.find((r) => r.code.toUpperCase() === clean || r.id === clean);
+    const entry = await entrarNaPartida({
+      gameId: 'truco',
+      gameLabel: 'Truco Mineiro',
+      action: 'join',
+      user,
+      token,
+      currency,
+      exchangeRate,
+      usdRates,
+      stakeBrlCents: matchedRoom?.stakeCents,
+      debitViaSupabase: false,
+      requireRules: true,
+      roomCode: clean,
+      onRequireLogin,
+      onRequireRules,
+      onOpenWallet,
+    });
+    if (!entry.ok) {
+      if (entry.error) setStatusError(entry.error);
       return;
     }
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {

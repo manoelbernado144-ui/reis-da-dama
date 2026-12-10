@@ -25,6 +25,14 @@ function getSavedLang(): LangCode {
     const savedCountry = window.localStorage.getItem(COUNTRY_STORAGE_KEY);
     const byCountry = getLangFromCountryCode(savedCountry);
     if (byCountry) return byCountry;
+    if (typeof navigator !== 'undefined') {
+      const rawBrowser =
+        (Array.isArray(navigator.languages) && navigator.languages.find((l) => typeof l === 'string' && l.trim())) ||
+        navigator.language ||
+        '';
+      const browserBase = rawBrowser.trim().toLowerCase().split(/[-_]/)[0];
+      if (isValidLangCode(browserBase)) return browserBase;
+    }
   } catch {
     // ignore storage restriction
   }

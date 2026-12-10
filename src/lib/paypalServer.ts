@@ -219,16 +219,31 @@ export async function testPayPalLiveConnection(): Promise<PayPalConnectionTestRe
   };
 }
 
+const ALLOWED_PAYPAL_CURRENCIES = new Set([
+  'BRL', 'USD', 'EUR', 'GBP', 'ARS', 'MXN', 'CAD', 'AUD', 'CLP', 'COP', 'PEN', 'CHF', 'JPY',
+]);
+const ZERO_DECIMAL_PAYPAL_CURRENCIES = new Set(['JPY', 'CLP']);
+
 export async function createPayPalCheckoutOrder(input: {
   amountCents: number;
-  currency?: 'BRL' | 'USD' | 'EUR' | 'GBP';
+  currency?: string;
   referenceId: string;
   description: string;
   returnUrl?: string;
   cancelUrl?: string;
 }): Promise<PayPalOrderResult> {
-  if (!Number.isFinite(input.amountCents) || Math.round(input.amountCents) < 200) {
-    return { ok: false, error: 'Valor mínimo US$ 2.00' };
+  const rawCurrency = String(input.currency || 'USD').trim().toUpperCase();
+  const resolvedCurrency = ALLOWED_PAYPAL_CURRENCIES.has(rawCurrency) ? rawCurrency : 'USD';
+  const isZeroDecimal = ZERO_DECIMAL_PAYPAL_CURRENCIES.has(resolvedCurrency);
+
+  if (!Number.isFinite(input.amountCents) || Math.round(input.amountCents) <= 0) {
+    return { ok: false, error: `Valor inválido para pagamento em ${resolvedCurrency}.` };
+  }
+  if (resolvedCurrency === 'BRL' && Math.round(input.amountCents) < 200) {
+    return { ok: false, error: 'Valor mínimo R$ 2,00' };
+  }
+  if (resolvedCurrency === 'USD' && Math.round(input.amountCents) < 500) {
+    return { ok: false, error: 'Valor mínimo US$ 5.00' };
   }
 
   const auth = await getPayPalAccessToken();
@@ -236,7 +251,8 @@ export async function createPayPalCheckoutOrder(input: {
     return { ok: false, error: auth.error };
   }
 
-  const valueStr = (Math.max(200, Math.round(input.amountCents)) / 100).toFixed(2);
+  const safeCents = Math.max(100, Math.round(input.amountCents));
+  const valueStr = isZeroDecimal ? String(Math.round(safeCents / 100)) : (safeCents / 100).toFixed(2);
 
   const applicationContext: Record<string, unknown> = {
     brand_name: 'REIS DA DAMA',
@@ -263,7 +279,7 @@ export async function createPayPalCheckoutOrder(input: {
             custom_id: input.referenceId,
             description: input.description.slice(0, 120),
             amount: {
-              currency_code: 'USD',
+              currency_code: resolvedCurrency,
               value: valueStr,
             },
           },

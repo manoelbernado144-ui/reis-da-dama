@@ -18,6 +18,7 @@ import type {
   UserBanInfo,
 } from '../types';
 import { formatGameNameByLang, useI18n } from './i18n';
+import { buildDirectRoomLink, sendInviteEmailViaEdgeFunction } from './inviteEmail';
 import { isSupabaseConfigured, supabase } from './supabase';
 import {
   detectMessageLanguage,
@@ -53,6 +54,7 @@ interface SocialContextValue {
       avatarUrl?: string;
     },
     gameType: OnlineGameType,
+    roomCode?: string,
   ) => void;
   acceptRoomInvite: (inviteId: string) => void;
   declineRoomInvite: (inviteId: string) => void;
@@ -994,6 +996,7 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
         avatarUrl?: string;
       },
       gameType: OnlineGameType,
+      roomCode?: string,
     ) => {
       if (!token || !user) {
         onRequireLogin();
@@ -1008,13 +1011,24 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
             token,
             targetUserId: target.id,
             gameType,
+            ...(roomCode ? { roomCode } : {}),
           }),
         );
       }
 
+      const gameLabel = formatGameNameByLang(gameType, lang);
+      void sendInviteEmailViaEdgeFunction({
+        senderName: user.name || 'Jogador',
+        recipientId: target.id,
+        gameType,
+        gameName: gameLabel,
+        roomCode,
+        roomLink: buildDirectRoomLink(gameType, roomCode),
+      });
+
       showToast(
         t('notif.inviteSentFeedback', {
-          game: formatGameNameByLang(gameType, lang),
+          game: gameLabel,
           name: target.name,
         }),
       );

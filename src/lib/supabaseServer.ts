@@ -2339,7 +2339,7 @@ export async function fetchSupabaseAdminSaques(): Promise<{
 
 export async function insertSupabaseAdminSaque(input: {
   amountCents: number;
-  currency?: 'BRL' | 'USD' | 'EUR' | 'GBP';
+  currency?: string;
   requestedAmountCents?: number;
   destino: string;
   status?: 'pendente' | 'pago';

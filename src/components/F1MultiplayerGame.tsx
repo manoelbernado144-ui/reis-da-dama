@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
 import { useI18n } from '../lib/i18n';
+import { notifyRegisteredPlayersRoomCreated } from '../lib/inviteEmail';
+import { entrarNaPartida } from '../lib/matchEntry';
 import {
   F1_DEFAULT_BRL_PER_USD,
   F1_MIN_BET_BRL,
@@ -81,6 +83,7 @@ import { UndergroundDriftControls } from './UndergroundDriftControls';
 
 interface F1MultiplayerGameProps {
   user: User | null;
+  token?: string | null;
   onBack: () => void;
   onRequireLogin: () => void;
   onOpenWallet: () => void;
@@ -151,6 +154,7 @@ function formatRaceTime(ms: number): string {
 
 export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   user,
+  token = null,
   onBack,
   onRequireLogin,
   onOpenWallet,
@@ -158,7 +162,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
   onRefreshUser,
   onArenaActiveChange,
 }) => {
-  const { currency: systemCurrency, exchangeRate: systemExchangeRate } = useCurrency();
+  const { currency: systemCurrency, exchangeRate: systemExchangeRate, usdRates } = useCurrency();
   const { t } = useI18n();
   const liveBrlPerUsd = useMemo(
     () => sanitizeF1Rate(systemExchangeRate || F1_DEFAULT_BRL_PER_USD),
@@ -953,10 +957,6 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
 
   async function handleCreateRoom(e: React.FormEvent) {
     e.preventDefault();
-    if (!user || !user.email) {
-      onRequireLogin();
-      return;
-    }
     if (busyAction) return;
 
     const check = validateF1BetAmount(parsedCreateAmount, createCurrency);
@@ -967,14 +967,7 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
     }
 
     const requiredBrl = convertF1Amount(parsedCreateAmount, createCurrency, 'BRL', liveBrlPerUsd);
-    if (myBalanceBrl + 0.001 < requiredBrl) {
-      const dual = formatF1DualCurrency(parsedCreateAmount, createCurrency, liveBrlPerUsd);
-      setError(
-        `Saldo insuficiente para criar esta sala (${dual.combined}). Seu saldo atual é ${formatF1Currency(myBalanceInAccountCurrency, accountCurrency)}.`,
-      );
-      setShowWalletCta(true);
-      return;
-    }
+    const requiredBrlCents = Math.max(200, Math.round(requiredBrl * 100));
 
     setBusyAction(true);
     setError(null);
@@ -987,46 +980,58 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
     setRaceGridPlayers(null);
     setRaceStartAtMs(null);
 
-    // 1. Atomic cross-currency debit via Supabase RPC
-    const debit = await debitF1EntryStakeRpc({
-      email: user.email,
-      betAmount: parsedCreateAmount,
-      roomCurrency: createCurrency,
-      accountCurrency,
+    // 1. Centralized match entry check + atomic debit via Supabase RPC + wallet history log
+    const entry = await entrarNaPartida({
+      gameId: 'f1',
+      gameLabel: 'Fórmula 1 GP',
+      action: 'create',
+      user,
+      token,
+      currency: systemCurrency,
       exchangeRate: liveBrlPerUsd,
+      usdRates,
+      stakeBrlCents: requiredBrlCents,
+      debitViaSupabase: true,
+      onRequireLogin,
+      onOpenWallet,
+      onBalanceChanged,
+      onRefreshUser,
     });
 
-    if (!debit.ok) {
+    if (!entry.ok) {
       setBusyAction(false);
-      setError(debit.error || 'Não foi possível debitar a entrada da sala.');
-      setShowWalletCta(Boolean(debit.insufficient));
+      setError(entry.error || 'Não foi possível debitar a entrada da sala.');
+      setShowWalletCta(Boolean(entry.insufficient));
       return;
     }
 
-    if (debit.newBalanceCents !== null) {
-      onBalanceChanged(debit.newBalanceCents);
-    }
+    const chargedAccountAmount = convertF1Amount(
+      parsedCreateAmount,
+      createCurrency,
+      accountCurrency,
+      liveBrlPerUsd,
+    );
 
     // 2. Create room in Supabase f1_rooms + insert creator in f1_room_players
     const { room, players, error: createErr } = await createF1Room({
       roomName: newRoomName,
-      userId: user.id,
-      username: user.name || 'Piloto F1',
+      userId: user!.id,
+      username: user!.name || 'Piloto F1',
       maxPlayers: selectedCarCount,
       preferredColor: selectedTeamId,
       betAmount: parsedCreateAmount,
       betCurrency: createCurrency,
       exchangeRate: liveBrlPerUsd,
       paidCurrency: accountCurrency,
-      paidAmount: debit.chargedAccountAmount,
-      paidBrl: debit.chargedBrl,
+      paidAmount: chargedAccountAmount,
+      paidBrl: entry.chargedBrlAmount,
     });
 
     if (createErr || !room) {
       // Rollback debit automatically if room creation failed
       const refund = await refundF1EntryStakeRpc({
-        email: user.email,
-        amountBrl: debit.chargedBrl,
+        email: user!.email,
+        amountBrl: entry.chargedBrlAmount,
       });
       if (refund.newBalanceCents !== null) {
         onBalanceChanged(refund.newBalanceCents);
@@ -1038,7 +1043,15 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
       return;
     }
 
-    paidStakeByRoomRef.current.set(room.id, debit.chargedBrl);
+    paidStakeByRoomRef.current.set(room.id, entry.chargedBrlAmount);
+    void notifyRegisteredPlayersRoomCreated({
+      senderUserId: user!.id,
+      senderName: user!.name || 'Piloto F1',
+      gameType: 'f1',
+      gameName: 'Fórmula 1',
+      roomCode: room.id,
+      stakeBrlCents: Math.round(entry.chargedBrlAmount * 100),
+    });
     setBusyAction(false);
     setNewRoomName('');
     setRoomPlayers(players);
@@ -1076,24 +1089,6 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
         void refreshOpenRooms(true);
         return;
       }
-      if (myBalanceBrl + 0.001 < requiredBrl) {
-        const dual = formatF1DualCurrency(
-          targetRoom.bet_amount,
-          targetRoom.bet_currency,
-          roomRate,
-        );
-        const neededInAcct = convertF1Amount(
-          targetRoom.bet_amount,
-          targetRoom.bet_currency,
-          accountCurrency,
-          roomRate,
-        );
-        setError(
-          `Saldo insuficiente. Entrada: ${dual.combined} (desconta ${formatF1Currency(neededInAcct, accountCurrency)} do seu saldo atual de ${formatF1Currency(myBalanceInAccountCurrency, accountCurrency)}).`,
-        );
-        setShowWalletCta(true);
-        return;
-      }
     }
 
     setBusyAction(true);
@@ -1111,26 +1106,39 @@ export const F1MultiplayerGame: React.FC<F1MultiplayerGameProps> = ({
     let chargedAcct = 0;
 
     if (!alreadyInside && requiredBrl > 0) {
-      const debit = await debitF1EntryStakeRpc({
-        email: user.email,
-        betAmount: targetRoom.bet_amount,
-        roomCurrency: targetRoom.bet_currency,
-        accountCurrency,
+      const requiredBrlCents = Math.max(200, Math.round(requiredBrl * 100));
+      const entry = await entrarNaPartida({
+        gameId: 'f1',
+        gameLabel: 'Fórmula 1 GP',
+        action: 'join',
+        user,
+        token,
+        currency: systemCurrency,
         exchangeRate: roomRate,
+        usdRates,
+        stakeBrlCents: requiredBrlCents,
+        debitViaSupabase: true,
+        roomCode: targetRoom.name || targetRoom.id.slice(0, 6),
+        onRequireLogin,
+        onOpenWallet,
+        onBalanceChanged,
+        onRefreshUser,
       });
 
-      if (!debit.ok) {
+      if (!entry.ok) {
         setBusyAction(false);
-        setError(debit.error || 'Saldo insuficiente para entrar nesta sala.');
-        setShowWalletCta(Boolean(debit.insufficient));
+        setError(entry.error || 'Saldo insuficiente para entrar nesta sala.');
+        setShowWalletCta(Boolean(entry.insufficient));
         return;
       }
 
-      chargedBrl = debit.chargedBrl;
-      chargedAcct = debit.chargedAccountAmount;
-      if (debit.newBalanceCents !== null) {
-        onBalanceChanged(debit.newBalanceCents);
-      }
+      chargedBrl = entry.chargedBrlAmount;
+      chargedAcct = convertF1Amount(
+        targetRoom.bet_amount,
+        targetRoom.bet_currency,
+        accountCurrency,
+        roomRate,
+      );
     }
 
     const { room, players, alreadyJoined, error: joinErr } = await joinF1Room({

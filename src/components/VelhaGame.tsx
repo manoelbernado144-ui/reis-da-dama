@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, Circle, Copy, Flag, Users, X as XIcon } from 'lucide-react';
 import { playGoalSound, playKickSound, playWhistleSound } from '../lib/audio';
 import { useCurrency } from '../lib/currency';
+import { notifyRegisteredPlayersRoomCreated } from '../lib/inviteEmail';
+import { entrarNaPartida } from '../lib/matchEntry';
 import { useI18n } from '../lib/i18n';
 import type { GameRoomState, RoomChatMessage, RoomSummary, User, UserBanInfo } from '../types';
 import { MatchChatBox } from './MatchChatBox';
@@ -37,7 +39,7 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
   onBalanceChanged,
   onRefreshUser,
 }) => {
-  const { currency, formatMoney } = useCurrency();
+  const { currency, exchangeRate, usdRates, formatMoney } = useCurrency();
   const { t } = useI18n();
   const [wsConnected, setWsConnected] = useState(false);
   const [openRooms, setOpenRooms] = useState<RoomSummary[]>([]);
@@ -51,6 +53,8 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
   const [chatBlockedNotice, setChatBlockedNotice] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const userRef = useRef<User | null>(user);
+  userRef.current = user;
   const pendingAutoJoinRef = useRef<string | null>(autoJoinCode ?? null);
   pendingAutoJoinRef.current = autoJoinCode ?? null;
   const pendingAutoCreateRef = useRef<number | null>(autoCreateStakeCents ?? null);
@@ -116,6 +120,8 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
           setError(msg.error);
           if (msg.code === 'RULES_REQUIRED') {
             onRequireRules?.();
+          } else if (msg.code === 'INSUFFICIENT_BALANCE') {
+            onOpenWallet();
           }
         } else if (msg.type === 'room:chat_blocked' && msg.error) {
           setChatBlockedNotice(msg.error);
@@ -127,6 +133,16 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
           if (msg.slot) setMySlot(msg.slot);
           if (typeof msg.userBalanceCents === 'number') onBalanceChanged(msg.userBalanceCents);
           if (msg.room.status === 'playing') playWhistleSound();
+          if (msg.slot === 1 && msg.room.status === 'waiting' && userRef.current) {
+            void notifyRegisteredPlayersRoomCreated({
+              senderUserId: userRef.current.id,
+              senderName: userRef.current.name || 'Jogador',
+              gameType: 'velha',
+              gameName: 'Jogo da Velha',
+              roomCode: msg.room.code,
+              stakeBrlCents: msg.room.stakeCents,
+            });
+          }
         } else if (msg.type === 'match:started' && msg.room && msg.room.gameType === 'velha') {
           setRoom(msg.room);
           playWhistleSound();
@@ -182,14 +198,25 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
 
   const velha = room?.velha;
 
-  function handleCreateRoom() {
-    if (!token || !user) {
-      setError('Sem aposta não entra na partida. Faça login para jogar Jogo da Velha.');
-      onRequireLogin();
-      return;
-    }
-    if (!user.rulesAcceptedAt) {
-      onRequireRules?.();
+  async function handleCreateRoom() {
+    const entry = await entrarNaPartida({
+      gameId: 'velha',
+      gameLabel: 'Jogo da Velha',
+      action: 'create',
+      user,
+      token,
+      currency,
+      exchangeRate,
+      usdRates,
+      stakeBrlCents: stakeCents,
+      debitViaSupabase: false,
+      requireRules: true,
+      onRequireLogin,
+      onRequireRules,
+      onOpenWallet,
+    });
+    if (!entry.ok) {
+      if (entry.error) setError(entry.error);
       return;
     }
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
@@ -202,29 +229,44 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
         type: 'room:create',
         gameType: 'velha',
         mode: 'online',
-        stakeCents,
+        stakeCents: entry.chargedBrlCents,
         stakeCurrency: currency === 'BRL' ? 'BRL' : 'USD',
         token,
       }),
     );
   }
 
-  function handleJoinRoom(codeOrId: string, _requiredStake?: number) {
-    if (!token || !user) {
-      setError('Faça login para desafiar.');
-      onRequireLogin();
+  async function handleJoinRoom(codeOrId: string, requiredStake?: number) {
+    const cleanCode = codeOrId.trim();
+    if (!cleanCode) {
+      setError('Informe o código da sala.');
       return;
     }
-    if (!user.rulesAcceptedAt) {
-      onRequireRules?.();
+    const matchedRoom = openRooms.find((r) => r.code === cleanCode || r.id === cleanCode);
+    const targetStake = requiredStake ?? matchedRoom?.stakeCents;
+    const entry = await entrarNaPartida({
+      gameId: 'velha',
+      gameLabel: 'Jogo da Velha',
+      action: 'join',
+      user,
+      token,
+      currency,
+      exchangeRate,
+      usdRates,
+      stakeBrlCents: targetStake,
+      debitViaSupabase: false,
+      requireRules: true,
+      roomCode: cleanCode,
+      onRequireLogin,
+      onRequireRules,
+      onOpenWallet,
+    });
+    if (!entry.ok) {
+      if (entry.error) setError(entry.error);
       return;
     }
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
       setError('Conectando ao servidor...');
-      return;
-    }
-    if (!codeOrId.trim()) {
-      setError('Informe o código da sala.');
       return;
     }
     setError(null);
@@ -232,7 +274,7 @@ export const VelhaGame: React.FC<VelhaGameProps> = ({
       JSON.stringify({
         type: 'room:join',
         gameType: 'velha',
-        code: codeOrId.trim(),
+        code: cleanCode,
         token,
       }),
     );

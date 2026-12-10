@@ -1,11 +1,16 @@
 import type { CurrencyCode } from '../types';
+import {
+  formatNativeCurrency,
+  normalizeCurrencyCode,
+  usdCentsToCurrencyCents,
+} from './format';
 
 export type MatchBetCurrency = 'BRL' | 'USD';
 
 /**
  * Unified Global Minimum Entry Stakes across ALL games on the platform:
- * - BRL wallets/accounts: R$ 2,00 (200 cents)
- * - USD wallets/accounts: US$ 5,00 (500 cents)
+ * - BRL wallets/accounts (Brasil): R$ 2,00 (200 cents)
+ * - International wallets/accounts: US$ 5,00 (500 USD cents, converted in real-time to EUR/GBP/ARS/MXN/etc.)
  */
 export const GLOBAL_MIN_STAKE_BRL = 2.0;
 export const GLOBAL_MIN_STAKE_BRL_CENTS = 200;
@@ -26,7 +31,7 @@ export const GLOBAL_DEFAULT_HOUSE_FEE_RATE = 0.1;
 /** Default USD -> BRL conversion rate when Supabase `platform_settings.usd_to_brl_rate` isn't loaded yet */
 export const GLOBAL_DEFAULT_BRL_PER_USD = 5.5;
 
-/** Quick preset buttons in native cents per currency */
+/** Quick preset buttons in native cents per base currency */
 export const GLOBAL_QUICK_STAKES_BRL_CENTS = [200, 500, 1000, 2000, 5000, 10000] as const;
 export const GLOBAL_QUICK_STAKES_USD_CENTS = [500, 1000, 2000, 5000, 10000] as const;
 
@@ -59,36 +64,54 @@ export function canonicalBrlCentsToUsdCents(brlCents: number, brlPerUsd: number)
 }
 
 /**
- * Returns the minimum entry stake for a given account currency, both in native cents
- * and converted to canonical BRL cents (used by the unified WebSocket rooms & Supabase ledger).
+ * Returns the minimum entry stake for a given account currency:
+ * - Brazil (BRL): R$ 2,00 (200 BRL cents)
+ * - International (USD/EUR/GBP/ARS/MXN/etc.): US$ 5.00 converted in real-time to displayCurrency
  */
 export function getGlobalMinStakeCents(
   currency: CurrencyCode | string | null | undefined,
   brlPerUsd: number,
+  usdRates?: Partial<Record<CurrencyCode, number>> | null,
 ): {
   currency: MatchBetCurrency;
+  displayCurrency: CurrencyCode;
   nativeMinCents: number;
+  displayMinCents: number;
   canonicalBrlMinCents: number;
+  displayLabel: string;
 } {
-  const curr = toMatchBetCurrency(currency);
+  const displayCurrency = normalizeCurrencyCode(currency, 'BRL');
+  const curr = toMatchBetCurrency(displayCurrency);
   if (curr === 'USD') {
+    const canonicalBrlMinCents = usdCentsToCanonicalBrlCents(GLOBAL_MIN_STAKE_USD_CENTS, brlPerUsd);
+    const displayMinCents = usdCentsToCurrencyCents(
+      GLOBAL_MIN_STAKE_USD_CENTS,
+      displayCurrency,
+      usdRates,
+    );
     return {
       currency: 'USD',
+      displayCurrency,
       nativeMinCents: GLOBAL_MIN_STAKE_USD_CENTS,
-      canonicalBrlMinCents: usdCentsToCanonicalBrlCents(GLOBAL_MIN_STAKE_USD_CENTS, brlPerUsd),
+      displayMinCents,
+      canonicalBrlMinCents,
+      displayLabel: formatNativeCurrency(displayMinCents, displayCurrency),
     };
   }
   return {
     currency: 'BRL',
+    displayCurrency: 'BRL',
     nativeMinCents: GLOBAL_MIN_STAKE_BRL_CENTS,
+    displayMinCents: GLOBAL_MIN_STAKE_BRL_CENTS,
     canonicalBrlMinCents: GLOBAL_MIN_STAKE_BRL_CENTS,
+    displayLabel: formatBrlFromCents(GLOBAL_MIN_STAKE_BRL_CENTS),
   };
 }
 
 export interface GlobalStakePresetOption {
   canonicalBrlCents: number;
   nativeCents: number;
-  currency: MatchBetCurrency;
+  currency: CurrencyCode;
   primaryLabel: string;
   secondaryLabel: string;
 }
@@ -110,25 +133,47 @@ export function formatUsdFromCents(cents: number): string {
 }
 
 /**
- * Formats a canonical BRL cents value side-by-side in both BRL and USD,
- * placing the user's selected currency first.
+ * Formats a canonical BRL cents value side-by-side in the user's selected currency and
+ * secondary reference currency (USD for BRL & non-USD global currencies; BRL for USD).
  */
 export function formatDualGlobalCents(
   canonicalBrlCents: number,
   primaryCurrency: CurrencyCode | string | null | undefined,
   brlPerUsd: number,
+  usdRates?: Partial<Record<CurrencyCode, number>> | null,
 ): { primary: string; secondary: string; combined: string; brlCents: number; usdCents: number } {
   const safeBrl = Math.max(0, Math.round(canonicalBrlCents));
   const usdCents = canonicalBrlCentsToUsdCents(safeBrl, brlPerUsd);
   const brlLabel = formatBrlFromCents(safeBrl);
   const usdLabel = formatUsdFromCents(usdCents);
-  const isUsd = toMatchBetCurrency(primaryCurrency) === 'USD';
-  const primary = isUsd ? usdLabel : brlLabel;
-  const secondary = isUsd ? brlLabel : usdLabel;
+  const displayCurr = normalizeCurrencyCode(primaryCurrency, 'BRL');
+
+  if (displayCurr === 'BRL') {
+    return {
+      primary: brlLabel,
+      secondary: usdLabel,
+      combined: `${brlLabel} / ${usdLabel}`,
+      brlCents: safeBrl,
+      usdCents,
+    };
+  }
+
+  if (displayCurr === 'USD') {
+    return {
+      primary: usdLabel,
+      secondary: brlLabel,
+      combined: `${usdLabel} / ${brlLabel}`,
+      brlCents: safeBrl,
+      usdCents,
+    };
+  }
+
+  const localCents = usdCentsToCurrencyCents(usdCents, displayCurr, usdRates);
+  const localLabel = formatNativeCurrency(localCents, displayCurr);
   return {
-    primary,
-    secondary,
-    combined: `${primary} / ${secondary}`,
+    primary: localLabel,
+    secondary: usdLabel,
+    combined: `${localLabel} / ${usdLabel}`,
     brlCents: safeBrl,
     usdCents,
   };
@@ -137,15 +182,30 @@ export function formatDualGlobalCents(
 /**
  * Returns the quick stake preset buttons tailored to the player's active currency:
  * - BRL: R$ 2, R$ 5, R$ 10, R$ 20, R$ 50, R$ 100
- * - USD: US$ 5, US$ 10, US$ 20, US$ 50, US$ 100 (mapped to exact canonical BRL cents)
+ * - USD: US$ 5, US$ 10, US$ 20, US$ 50, US$ 100
+ * - Other global currencies (EUR, GBP, ARS, MXN, etc.): live converted equivalents of US$ 5..100
  */
 export function getGlobalStakePresets(
   currency: CurrencyCode | string | null | undefined,
   brlPerUsd: number,
+  usdRates?: Partial<Record<CurrencyCode, number>> | null,
 ): GlobalStakePresetOption[] {
-  const curr = toMatchBetCurrency(currency);
+  const displayCurr = normalizeCurrencyCode(currency, 'BRL');
   const rate = sanitizeGlobalRate(brlPerUsd);
-  if (curr === 'USD') {
+  if (displayCurr === 'BRL') {
+    return GLOBAL_QUICK_STAKES_BRL_CENTS.map((brlCents) => {
+      const usdCents = canonicalBrlCentsToUsdCents(brlCents, rate);
+      return {
+        canonicalBrlCents: brlCents,
+        nativeCents: brlCents,
+        currency: 'BRL',
+        primaryLabel: formatBrlFromCents(brlCents),
+        secondaryLabel: formatUsdFromCents(usdCents),
+      };
+    });
+  }
+
+  if (displayCurr === 'USD') {
     return GLOBAL_QUICK_STAKES_USD_CENTS.map((usdCents) => {
       const canonicalBrlCents = usdCentsToCanonicalBrlCents(usdCents, rate);
       return {
@@ -157,13 +217,15 @@ export function getGlobalStakePresets(
       };
     });
   }
-  return GLOBAL_QUICK_STAKES_BRL_CENTS.map((brlCents) => {
-    const usdCents = canonicalBrlCentsToUsdCents(brlCents, rate);
+
+  return GLOBAL_QUICK_STAKES_USD_CENTS.map((usdCents) => {
+    const canonicalBrlCents = usdCentsToCanonicalBrlCents(usdCents, rate);
+    const localCents = usdCentsToCurrencyCents(usdCents, displayCurr, usdRates);
     return {
-      canonicalBrlCents: brlCents,
-      nativeCents: brlCents,
-      currency: 'BRL',
-      primaryLabel: formatBrlFromCents(brlCents),
+      canonicalBrlCents,
+      nativeCents: localCents,
+      currency: displayCurr,
+      primaryLabel: formatNativeCurrency(localCents, displayCurr),
       secondaryLabel: formatUsdFromCents(usdCents),
     };
   });
@@ -172,7 +234,7 @@ export function getGlobalStakePresets(
 /**
  * Validates a room creation stake against the unified global minimums:
  * - BRL creator: >= R$ 2,00 (200 cents)
- * - USD creator: >= US$ 5,00 (500 USD cents in canonical BRL)
+ * - International creator: >= US$ 5,00 (500 USD cents in canonical BRL)
  */
 export function validateGlobalCreateStakeBrlCents(
   canonicalBrlCents: number,
@@ -192,12 +254,12 @@ export function validateGlobalCreateStakeBrlCents(
       minBrlCents,
       error:
         curr === 'USD'
-          ? 'Aposta mínima para contas em Dólar é US$ 5.00.'
+          ? 'Aposta mínima internacional é US$ 5.00.'
           : 'Aposta mínima para contas em Real é R$ 2,00.',
     };
   }
 
-  // Allow 1-cent rounding tolerance when USD min converts across FX rate
+  // Allow 2-cent rounding tolerance when USD min converts across FX rate
   const tolerance = curr === 'USD' ? 2 : 0;
   if (canonicalBrlCents + tolerance < minBrlCents) {
     return {
@@ -205,7 +267,7 @@ export function validateGlobalCreateStakeBrlCents(
       minBrlCents,
       error:
         curr === 'USD'
-          ? `Valor mínimo de entrada em Dólar é US$ 5.00 (${formatBrlFromCents(minBrlCents)}).`
+          ? `Valor mínimo de entrada internacional é US$ 5.00 (${formatBrlFromCents(minBrlCents)}).`
           : 'Valor mínimo de entrada em Real é R$ 2,00.',
     };
   }
@@ -221,7 +283,7 @@ export function validateGlobalCreateStakeBrlCents(
       minBrlCents,
       error:
         curr === 'USD'
-          ? 'Valor máximo de entrada em Dólar é US$ 1,000.00.'
+          ? 'Valor máximo de entrada internacional é US$ 1,000.00.'
           : 'Valor máximo de entrada em Real é R$ 5.000,00.',
     };
   }

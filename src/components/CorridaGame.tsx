@@ -18,6 +18,7 @@ import {
   payoutF1WinnerRpc,
   refundF1EntryStakeRpc,
 } from '../lib/f1Betting';
+import { entrarNaPartida } from '../lib/matchEntry';
 import {
   computeGlobalPayoutBreakdownCents,
   validateGlobalCreateStakeBrlCents,
@@ -143,7 +144,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   onBalanceChanged,
   onRefreshUser,
 }) => {
-  const { currency, exchangeRate, formatMoney } = useCurrency();
+  const { currency, exchangeRate, usdRates, formatMoney } = useCurrency();
   const { t } = useI18n();
   const minimap = useMemo(() => getCircuitMinimapData(), []);
   const gameMode: RaceGameMode = mode;
@@ -904,83 +905,62 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   }, []);
 
   // ============================================================================
-  // REAL-MONEY ROOM ACTIONS (VALIDATED & DEBITED VIA SUPABASE)
+  // REAL-MONEY ROOM ACTIONS (VALIDATED & DEBITED VIA CENTRALIZED entrarNaPartida)
   // ============================================================================
   async function handleCreateRoom() {
-    if (!user) {
-      onRequireLogin();
-      return;
-    }
-    if (user.ban?.active) {
+    if (user?.ban?.active) {
       onBanned?.(user.ban.reason || 'Conta suspensa por violação das regras', user.ban);
       return;
     }
-    if (!user.rulesAcceptedAt) {
-      onRequireRules?.();
-      return;
-    }
-
-    const stakeValidation = validateGlobalCreateStakeBrlCents(stakeCents, currency, exchangeRate);
-    if (!stakeValidation.valid) {
-      setError(stakeValidation.error || 'Valor de entrada abaixo do mínimo permitido.');
-      setErrorCode('INVALID_STAKE');
-      return;
-    }
-
-    // Real balance check from Supabase profile
-    if (user.balanceCents < stakeCents) {
-      setError(t('game.insufficientBalance', { amount: formatMoney(stakeCents) }));
-      setErrorCode('INSUFFICIENT_BALANCE');
-      onOpenWallet();
-      return;
-    }
-
     if (isSubmitting) return;
     setIsSubmitting(true);
     setError(null);
     setErrorCode(null);
 
     try {
-      const debitRes = await debitF1EntryStakeRpc({
-        email: user.email,
-        betAmount: stakeCents / 100,
-        roomCurrency: 'BRL',
-        accountCurrency: currency === 'BRL' ? 'BRL' : 'USD',
+      const code = generateRoomCode();
+      const entry = await entrarNaPartida({
+        gameId: 'corrida',
+        gameLabel: 'Corrida 3D',
+        action: 'create',
+        user,
+        token,
+        currency,
         exchangeRate,
+        usdRates,
+        stakeBrlCents: stakeCents,
+        debitViaSupabase: true,
+        requireRules: true,
+        roomCode: code,
+        onRequireLogin,
+        onRequireRules,
+        onOpenWallet,
+        onBalanceChanged,
+        onRefreshUser,
       });
 
-      if (!debitRes.ok) {
-        setError(debitRes.error || 'Não foi possível debitar a entrada no Supabase.');
-        setErrorCode(debitRes.insufficient ? 'INSUFFICIENT_BALANCE' : 'DEBIT_ERROR');
-        if (debitRes.insufficient) {
-          onOpenWallet();
-        }
+      if (!entry.ok) {
+        if (entry.error) setError(entry.error);
+        setErrorCode(entry.insufficient ? 'INSUFFICIENT_BALANCE' : 'DEBIT_ERROR');
         return;
       }
 
-      if (typeof debitRes.newBalanceCents === 'number') {
-        onBalanceChanged(debitRes.newBalanceCents);
-      } else {
-        onBalanceChanged(Math.max(0, user.balanceCents - stakeCents));
-      }
-
-      const code = generateRoomCode();
       const roomId = `corrida-${code}-${Date.now().toString(36)}`;
-      const breakdown = computeGlobalPayoutBreakdownCents(stakeCents, 2);
-      debitedBrlByRoomRef.current.set(roomId, debitRes.chargedBrl);
+      const breakdown = computeGlobalPayoutBreakdownCents(entry.chargedBrlCents, 2);
+      debitedBrlByRoomRef.current.set(roomId, entry.chargedBrlAmount);
 
       const newRoom: GameRoomState = {
         id: roomId,
         code,
         gameType: 'corrida',
         mode: 'online',
-        stakeCents,
+        stakeCents: entry.chargedBrlCents,
         payoutCents: breakdown.winnerPayoutCents,
         status: 'waiting',
-        p1Name: user.name,
+        p1Name: user!.name,
         p2Name: null,
-        p1AvatarUrl: user.avatarUrl ?? null,
-        p1Badge: user.badge,
+        p1AvatarUrl: user!.avatarUrl ?? null,
+        p1Badge: user!.badge,
         winnerSlot: null,
         corrida: {
           totalLaps: TOTAL_LAPS,
@@ -1002,7 +982,6 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
       setSoloFinishMs(null);
       setMySlot(1);
       setRoom(newRoom);
-      onRefreshUser();
     } finally {
       setIsSubmitting(false);
     }
@@ -1011,19 +990,11 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   const handleJoinRoom = useCallback(
     async (codeToJoin: string, knownRoom?: RoomSummary) => {
       const currentUser = userRef.current;
-      if (!currentUser) {
-        onRequireLogin();
-        return;
-      }
-      if (currentUser.ban?.active) {
+      if (currentUser?.ban?.active) {
         onBanned?.(
           currentUser.ban.reason || 'Conta suspensa por violação das regras',
           currentUser.ban
         );
-        return;
-      }
-      if (!currentUser.rulesAcceptedAt) {
-        onRequireRules?.();
         return;
       }
 
@@ -1035,19 +1006,13 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
       }
 
       const targetSummary = knownRoom ?? openRooms.find((r) => r.code.toUpperCase() === clean);
-      if (targetSummary && targetSummary.hostUserId === currentUser.id) {
+      if (currentUser && targetSummary && targetSummary.hostUserId === currentUser.id) {
         setError('Você já é o criador desta sala.');
         setErrorCode(null);
         return;
       }
 
       const entryStakeCents = targetSummary?.stakeCents ?? stakeCents;
-      if (currentUser.balanceCents < entryStakeCents) {
-        setError(t('game.insufficientBalance', { amount: formatMoney(entryStakeCents) }));
-        setErrorCode('INSUFFICIENT_BALANCE');
-        onOpenWallet();
-        return;
-      }
 
       if (isSubmitting) return;
       setIsSubmitting(true);
@@ -1055,47 +1020,50 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
       setErrorCode(null);
 
       try {
-        const debitRes = await debitF1EntryStakeRpc({
-          email: currentUser.email,
-          betAmount: entryStakeCents / 100,
-          roomCurrency: 'BRL',
-          accountCurrency: currency === 'BRL' ? 'BRL' : 'USD',
+        const entry = await entrarNaPartida({
+          gameId: 'corrida',
+          gameLabel: 'Corrida 3D',
+          action: 'join',
+          user: currentUser,
+          token,
+          currency,
           exchangeRate,
+          usdRates,
+          stakeBrlCents: entryStakeCents,
+          debitViaSupabase: true,
+          requireRules: true,
+          roomCode: clean,
+          onRequireLogin,
+          onRequireRules,
+          onOpenWallet,
+          onBalanceChanged,
+          onRefreshUser,
         });
 
-        if (!debitRes.ok) {
-          setError(debitRes.error || 'Não foi possível debitar a entrada no Supabase.');
-          setErrorCode(debitRes.insufficient ? 'INSUFFICIENT_BALANCE' : 'DEBIT_ERROR');
-          if (debitRes.insufficient) {
-            onOpenWallet();
-          }
+        if (!entry.ok) {
+          if (entry.error) setError(entry.error);
+          setErrorCode(entry.insufficient ? 'INSUFFICIENT_BALANCE' : 'DEBIT_ERROR');
           return;
         }
 
-        if (typeof debitRes.newBalanceCents === 'number') {
-          onBalanceChanged(debitRes.newBalanceCents);
-        } else {
-          onBalanceChanged(Math.max(0, currentUser.balanceCents - entryStakeCents));
-        }
-
         const roomId = targetSummary?.id || `corrida-${clean}-${Date.now().toString(36)}`;
-        const breakdown = computeGlobalPayoutBreakdownCents(entryStakeCents, 2);
-        debitedBrlByRoomRef.current.set(roomId, debitRes.chargedBrl);
+        const breakdown = computeGlobalPayoutBreakdownCents(entry.chargedBrlCents, 2);
+        debitedBrlByRoomRef.current.set(roomId, entry.chargedBrlAmount);
 
         const joinedRoom: GameRoomState = {
           id: roomId,
           code: clean,
           gameType: 'corrida',
           mode: 'online',
-          stakeCents: entryStakeCents,
+          stakeCents: entry.chargedBrlCents,
           payoutCents: breakdown.winnerPayoutCents,
           status: 'waiting',
           p1Name: targetSummary?.hostName || 'Piloto 1',
-          p2Name: currentUser.name,
+          p2Name: currentUser!.name,
           p1AvatarUrl: targetSummary?.hostAvatarUrl ?? null,
-          p2AvatarUrl: currentUser.avatarUrl ?? null,
+          p2AvatarUrl: currentUser!.avatarUrl ?? null,
           p1Badge: targetSummary?.hostBadge,
-          p2Badge: currentUser.badge,
+          p2Badge: currentUser!.badge,
           winnerSlot: null,
           corrida: {
             totalLaps: TOTAL_LAPS,
@@ -1117,7 +1085,6 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
         setSoloFinishMs(null);
         setMySlot(2);
         setRoom(joinedRoom);
-        onRefreshUser();
       } finally {
         setIsSubmitting(false);
       }
@@ -1125,7 +1092,6 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
     [
       currency,
       exchangeRate,
-      formatMoney,
       isSubmitting,
       onBalanceChanged,
       onBanned,
@@ -1135,7 +1101,8 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
       onRequireRules,
       openRooms,
       stakeCents,
-      t,
+      token,
+      usdRates,
     ]
   );
 

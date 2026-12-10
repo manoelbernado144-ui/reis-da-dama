@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, Check, Globe, X } from 'lucide-react';
+import { Bell, Check, Coins, Globe, X } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
+import { SUPPORTED_CURRENCIES, getCurrencyFlag } from '../lib/format';
 import { LANGUAGE_OPTIONS, useI18n } from '../lib/i18n';
-import type { LangCode } from '../types';
+import { saveUserLocalePreferencesToSupabase } from '../lib/supabase';
+import type { CurrencyCode, LangCode } from '../types';
 
 export interface HeaderAlertItem {
   id: string;
@@ -40,7 +42,14 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
   token = null,
 }) => {
   const { lang, currentOption, setLanguage, t } = useI18n();
-  const { currencySymbol, setLocaleCurrency } = useCurrency();
+  const {
+    countryCode,
+    currency,
+    currencyFlag,
+    currencySymbol,
+    setCurrencyPreference,
+    setLocaleCurrency,
+  } = useCurrency();
   const [openMenu, setOpenMenu] = useState<'none' | 'bell' | 'globe'>('none');
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -78,6 +87,16 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
     setOpenMenu('none');
   }
 
+  function handleSelectCurrency(nextCurr: CurrencyCode) {
+    setCurrencyPreference(nextCurr);
+    void saveUserLocalePreferencesToSupabase({
+      lang,
+      countryCode,
+      currency: nextCurr,
+    });
+    setOpenMenu('none');
+  }
+
   return (
     <div ref={containerRef} className="relative flex shrink-0 items-center gap-1.5">
       {/* 1. Notification Bell Button with live counter */}
@@ -102,14 +121,14 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
         )}
       </button>
 
-      {/* 2. Country / Language Globe Button right next to the Bell */}
+      {/* 2. Country / Language & Active Currency Globe Button right next to the Bell */}
       <button
         type="button"
         onClick={() => setOpenMenu((prev) => (prev === 'globe' ? 'none' : 'globe'))}
-        aria-label={`${t('notif.selectCountryLang')}: ${currentOption.countryName} · ${currentOption.label} (${currencySymbol})`}
+        aria-label={`${t('notif.selectCountryLang')}: ${currentOption.label} · ${currency} (${currencySymbol})`}
         aria-expanded={openMenu === 'globe'}
         aria-haspopup="listbox"
-        title={`${currentOption.countryName} · ${currentOption.label} · ${currencySymbol}`}
+        title={`${currencyFlag} ${currency} (${currencySymbol}) · ${currentOption.label}`}
         className={`flex h-[38px] shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs font-bold transition-colors sm:h-[40px] sm:px-2.5 ${
           openMenu === 'globe'
             ? 'border-[#FACC15] bg-[#FACC15]/15 text-[#FACC15]'
@@ -117,7 +136,9 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
         }`}
       >
         <Globe className="h-4 w-4 shrink-0 text-[#FACC15]" />
-        <span className="text-sm leading-none">{currentOption.flag}</span>
+        <span className="text-sm leading-none" aria-hidden="true">
+          {currencyFlag}
+        </span>
         <span className="hidden font-mono text-[11px] font-extrabold text-zinc-200 sm:inline">
           {currencySymbol}
         </span>
@@ -255,7 +276,36 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
             <div className="mt-1 text-[10px] text-zinc-400">{t('notif.countrySyncHint')}</div>
           </div>
 
-          <div className="max-h-[360px] overflow-y-auto p-1.5">
+          <div className="border-b border-zinc-800/80 bg-zinc-950/60 px-2.5 py-2">
+            <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-bold tracking-wider text-zinc-400 uppercase">
+              <Coins className="h-3 w-3 text-[#FACC15]" />
+              <span>{t('settings.currencySection')}</span>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {SUPPORTED_CURRENCIES.map((opt) => {
+                const isCurrActive = currency === opt.code;
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => handleSelectCurrency(opt.code)}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold transition-colors ${
+                      isCurrActive
+                        ? 'border-[#FACC15] bg-[#FACC15] text-black'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-200 hover:border-zinc-700 hover:text-white'
+                    }`}
+                  >
+                    <span className="leading-none" aria-hidden="true">
+                      {getCurrencyFlag(opt.code)}
+                    </span>
+                    <span className="font-mono">{opt.code}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="max-h-[260px] overflow-y-auto p-1.5">
             {LANGUAGE_OPTIONS.map((opt) => {
               const active = lang === opt.code;
               const sym = currencySymbolForLang(opt.code);

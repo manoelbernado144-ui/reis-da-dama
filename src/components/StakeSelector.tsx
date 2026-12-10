@@ -29,50 +29,57 @@ export const StakeSelector: React.FC<StakeSelectorProps> = ({
   onOpenWallet,
   playerCount = 2,
 }) => {
-  const { currency, exchangeRate, formatMoney } = useCurrency();
+  const { currency, exchangeRate, usdRates, formatMoney } = useCurrency();
   const { t } = useI18n();
 
   const presets = useMemo(
-    () => getGlobalStakePresets(currency, exchangeRate),
-    [currency, exchangeRate],
+    () => getGlobalStakePresets(currency, exchangeRate, usdRates),
+    [currency, exchangeRate, usdRates],
   );
   const minInfo = useMemo(
-    () => getGlobalMinStakeCents(currency, exchangeRate),
-    [currency, exchangeRate],
+    () => getGlobalMinStakeCents(currency, exchangeRate, usdRates),
+    [currency, exchangeRate, usdRates],
   );
 
-  // Auto-clamp stake when switching between BRL (min R$ 2,00) and USD (min US$ 5.00)
+  // Auto-clamp stake when switching between BRL (min R$ 2,00) and international (min US$ 5.00)
   useEffect(() => {
     const matchesPreset = presets.some(
       (p) => Math.abs(p.canonicalBrlCents - selectedStakeCents) <= 2,
     );
-    if (selectedStakeCents < minInfo.canonicalBrlMinCents - 2 || (!matchesPreset && presets.length > 0 && selectedStakeCents === 200 && minInfo.currency === 'USD')) {
+    if (
+      selectedStakeCents < minInfo.canonicalBrlMinCents - 2 ||
+      (!matchesPreset && presets.length > 0 && selectedStakeCents === 200 && minInfo.currency === 'USD')
+    ) {
       onSelectStake(minInfo.canonicalBrlMinCents);
     }
-  }, [currency, exchangeRate, minInfo.canonicalBrlMinCents, minInfo.currency, onSelectStake, presets, selectedStakeCents]);
+  }, [
+    currency,
+    exchangeRate,
+    minInfo.canonicalBrlMinCents,
+    minInfo.currency,
+    onSelectStake,
+    presets,
+    selectedStakeCents,
+  ]);
 
   const breakdown = useMemo(
     () => computeGlobalPayoutBreakdownCents(selectedStakeCents, playerCount),
     [selectedStakeCents, playerCount],
   );
   const selectedDual = useMemo(
-    () => formatDualGlobalCents(selectedStakeCents, currency, exchangeRate),
-    [selectedStakeCents, currency, exchangeRate],
+    () => formatDualGlobalCents(selectedStakeCents, currency, exchangeRate, usdRates),
+    [selectedStakeCents, currency, exchangeRate, usdRates],
   );
   const payoutDual = useMemo(
-    () => formatDualGlobalCents(breakdown.winnerPayoutCents, currency, exchangeRate),
-    [breakdown.winnerPayoutCents, currency, exchangeRate],
+    () => formatDualGlobalCents(breakdown.winnerPayoutCents, currency, exchangeRate, usdRates),
+    [breakdown.winnerPayoutCents, currency, exchangeRate, usdRates],
   );
 
   const hasBalance = Boolean(user && user.balanceCents >= selectedStakeCents);
-  const minPrimaryLabel =
-    presets[0]?.primaryLabel ??
-    (minInfo.currency === 'USD'
-      ? formatUsdFromCents(minInfo.nativeMinCents)
-      : formatBrlFromCents(minInfo.nativeMinCents));
+  const minPrimaryLabel = presets[0]?.primaryLabel ?? minInfo.displayLabel;
   const minSecondaryLabel =
     presets[0]?.secondaryLabel ??
-    formatDualGlobalCents(minInfo.canonicalBrlMinCents, currency, exchangeRate).secondary;
+    formatDualGlobalCents(minInfo.canonicalBrlMinCents, currency, exchangeRate, usdRates).secondary;
 
   return (
     <div className="rounded-xl border border-zinc-800 bg-[#0D0D0F] p-5">

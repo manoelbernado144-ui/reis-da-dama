@@ -64,9 +64,12 @@ import {
   subscribeToTurkishMatch,
   validateTurkishStake,
 } from '../lib/turkishDraughtsSupabase';
+import { notifyRegisteredPlayersRoomCreated } from '../lib/inviteEmail';
+import { entrarNaPartida } from '../lib/matchEntry';
 
 interface DamasTurcasGameProps {
   user: User | null;
+  token?: string | null;
   onBack: () => void;
   onRequireLogin: () => void;
   onOpenWallet: () => void;
@@ -81,13 +84,14 @@ type GamePhase = 'lobby' | 'waiting' | 'playing';
 
 export const DamasTurcasGame: React.FC<DamasTurcasGameProps> = ({
   user,
+  token = null,
   onBack,
   onRequireLogin,
   onOpenWallet,
   onBalanceChanged,
   onRefreshUser,
 }) => {
-  const { currency, exchangeRate, isBrazil } = useCurrency();
+  const { currency, exchangeRate, usdRates, isBrazil } = useCurrency();
   const { lang } = useI18n();
   const liveBrlPerUsd = sanitizeRateBrlPerUsd(exchangeRate);
 
@@ -105,10 +109,10 @@ export const DamasTurcasGame: React.FC<DamasTurcasGameProps> = ({
   const copy = TURKISH_COPY[locale];
 
   const [stakeCurrency, setStakeCurrency] = useState<TurkishCurrency>(
-    currency === 'USD' ? 'USD' : 'BRL',
+    currency === 'BRL' ? 'BRL' : 'USD',
   );
   const [stakeInput, setStakeInput] = useState<string>(() => {
-    const cur: TurkishCurrency = currency === 'USD' ? 'USD' : 'BRL';
+    const cur: TurkishCurrency = currency === 'BRL' ? 'BRL' : 'USD';
     const min = TURKISH_MIN_STAKE[cur];
     return cur === 'BRL' ? min.toFixed(2).replace('.', ',') : min.toFixed(2);
   });
@@ -118,7 +122,7 @@ export const DamasTurcasGame: React.FC<DamasTurcasGameProps> = ({
   }, [lang]);
 
   useEffect(() => {
-    const nextCur: TurkishCurrency = currency === 'USD' ? 'USD' : 'BRL';
+    const nextCur: TurkishCurrency = currency === 'BRL' ? 'BRL' : 'USD';
     setStakeCurrency(nextCur);
     const min = TURKISH_MIN_STAKE[nextCur];
     setStakeInput(nextCur === 'BRL' ? min.toFixed(2).replace('.', ',') : min.toFixed(2));
@@ -523,10 +527,6 @@ export const DamasTurcasGame: React.FC<DamasTurcasGameProps> = ({
     setErrorMsg(null);
     setShowWalletCta(false);
 
-    if (!user || !user.email) {
-      onRequireLogin();
-      return;
-    }
     if (!stakeValidation.valid) {
       setErrorMsg(
         `${copy.minStakeError} (${formatTurkishMoney(stakeValidation.min, stakeCurrency)})`,
@@ -540,36 +540,38 @@ export const DamasTurcasGame: React.FC<DamasTurcasGameProps> = ({
       'BRL',
       liveBrlPerUsd,
     );
-    if (walletBalanceBrl + 0.001 < requiredBrl) {
-      setErrorMsg(copy.insufficientBalance);
-      setShowWalletCta(true);
-      return;
-    }
+    const requiredBrlCents = Math.max(200, Math.round(requiredBrl * 100));
 
     setBusyAction(true);
     setPayoutBanner(null);
 
-    const debit = await debitTurkishStakeRpc({
-      email: user.email,
-      amount: parsedStakeAmount,
-      currency: stakeCurrency,
-      brlPerUsd: liveBrlPerUsd,
+    const entry = await entrarNaPartida({
+      gameId: 'damas_turcas',
+      gameLabel: 'Damas Turcas',
+      action: 'create',
+      user,
+      token,
+      currency,
+      exchangeRate: liveBrlPerUsd,
+      usdRates,
+      stakeBrlCents: requiredBrlCents,
+      debitViaSupabase: true,
+      onRequireLogin,
+      onOpenWallet,
+      onBalanceChanged,
+      onRefreshUser,
     });
 
-    if (!debit.ok) {
+    if (!entry.ok) {
       setBusyAction(false);
-      setErrorMsg(debit.error || copy.insufficientBalance);
-      setShowWalletCta(Boolean(debit.insufficient));
+      setErrorMsg(entry.error || copy.insufficientBalance);
+      setShowWalletCta(Boolean(entry.insufficient));
       return;
     }
 
-    if (debit.newBalanceCents !== null) {
-      onBalanceChanged(debit.newBalanceCents);
-    }
-
     const { match, error: createErr } = await createTurkishMatch({
-      userId: user.id,
-      username: user.name || 'Jogador',
+      userId: user!.id,
+      username: user!.name || 'Jogador',
       countryCode: localeCfg.countryCode,
       betAmount: parsedStakeAmount,
       currency: stakeCurrency,
@@ -578,8 +580,8 @@ export const DamasTurcasGame: React.FC<DamasTurcasGameProps> = ({
 
     if (createErr || !match) {
       const refund = await refundTurkishStakeRpc({
-        email: user.email,
-        amountBrl: debit.chargedBrl,
+        email: user!.email,
+        amountBrl: entry.chargedBrlAmount,
       });
       if (refund.newBalanceCents !== null) {
         onBalanceChanged(refund.newBalanceCents);
@@ -591,7 +593,15 @@ export const DamasTurcasGame: React.FC<DamasTurcasGameProps> = ({
       return;
     }
 
-    paidBrlByMatchRef.current.set(match.id, debit.chargedBrl);
+    paidBrlByMatchRef.current.set(match.id, entry.chargedBrlAmount);
+    void notifyRegisteredPlayersRoomCreated({
+      senderUserId: user!.id,
+      senderName: user!.name || 'Jogador',
+      gameType: 'damas_turcas',
+      gameName: 'Damas Turcas',
+      roomCode: match.id,
+      stakeBrlCents: Math.round(entry.chargedBrlAmount * 100),
+    });
     prevMoveCountRef.current = 0;
     setIsAiMatch(false);
     setActiveMatch(match);
@@ -606,13 +616,9 @@ export const DamasTurcasGame: React.FC<DamasTurcasGameProps> = ({
     setErrorMsg(null);
     setShowWalletCta(false);
 
-    if (!user || !user.email) {
-      onRequireLogin();
-      return;
-    }
     if (busyAction) return;
 
-    if (target.player1_id === user.id) {
+    if (user && target.player1_id === user.id) {
       setIsAiMatch(false);
       setActiveMatch(target);
       setGameState(target.board_state.state);
@@ -622,44 +628,47 @@ export const DamasTurcasGame: React.FC<DamasTurcasGameProps> = ({
 
     const roomRate = target.board_state.meta.exchangeRate || liveBrlPerUsd;
     const requiredBrl = convertTurkishAmount(target.bet_amount, target.currency, 'BRL', roomRate);
-    if (walletBalanceBrl + 0.001 < requiredBrl) {
-      setErrorMsg(copy.insufficientBalance);
-      setShowWalletCta(true);
-      return;
-    }
+    const requiredBrlCents = Math.max(200, Math.round(requiredBrl * 100));
 
     setBusyAction(true);
     setPayoutBanner(null);
 
-    const debit = await debitTurkishStakeRpc({
-      email: user.email,
-      amount: target.bet_amount,
-      currency: target.currency,
-      brlPerUsd: roomRate,
+    const entry = await entrarNaPartida({
+      gameId: 'damas_turcas',
+      gameLabel: 'Damas Turcas',
+      action: 'join',
+      user,
+      token,
+      currency,
+      exchangeRate: roomRate,
+      usdRates,
+      stakeBrlCents: requiredBrlCents,
+      debitViaSupabase: true,
+      roomCode: target.id.slice(0, 6),
+      onRequireLogin,
+      onOpenWallet,
+      onBalanceChanged,
+      onRefreshUser,
     });
 
-    if (!debit.ok) {
+    if (!entry.ok) {
       setBusyAction(false);
-      setErrorMsg(debit.error || copy.insufficientBalance);
-      setShowWalletCta(Boolean(debit.insufficient));
+      setErrorMsg(entry.error || copy.insufficientBalance);
+      setShowWalletCta(Boolean(entry.insufficient));
       return;
-    }
-
-    if (debit.newBalanceCents !== null) {
-      onBalanceChanged(debit.newBalanceCents);
     }
 
     const { match, error: joinErr } = await joinTurkishMatch({
       match: target,
-      userId: user.id,
-      username: user.name || 'Jogador',
+      userId: user!.id,
+      username: user!.name || 'Jogador',
       countryCode: localeCfg.countryCode,
     });
 
     if (joinErr || !match) {
       const refund = await refundTurkishStakeRpc({
-        email: user.email,
-        amountBrl: debit.chargedBrl,
+        email: user!.email,
+        amountBrl: entry.chargedBrlAmount,
       });
       if (refund.newBalanceCents !== null) {
         onBalanceChanged(refund.newBalanceCents);
@@ -672,7 +681,7 @@ export const DamasTurcasGame: React.FC<DamasTurcasGameProps> = ({
       return;
     }
 
-    paidBrlByMatchRef.current.set(match.id, debit.chargedBrl);
+    paidBrlByMatchRef.current.set(match.id, entry.chargedBrlAmount);
     prevMoveCountRef.current = match.board_state.state.moveCount;
     setIsAiMatch(false);
     setActiveMatch(match);
