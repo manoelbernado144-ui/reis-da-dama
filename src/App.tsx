@@ -1819,11 +1819,11 @@ function AppContent() {
     const myUserId = user.id;
     const myEmailLower = (user.email || '').trim().toLowerCase();
 
-    const channel = liveSupabase.channel(`realtime-wallet-${myEmailLower || myUserId}`);
+    const channel = liveSupabase.channel(`realtime-wallet-${myUserId}`);
 
-    if (myEmailLower) {
+    if (myUserId) {
       const parseProfileCents = (row: Record<string, unknown>): number | null => {
-        for (const candidate of [row.saldo_fichas, row.saldo, row.saldo_brl, row.balance]) {
+        for (const candidate of [row.saldo_fichas, row.balance, row.saldo, row.saldo_brl]) {
           if (candidate === null || candidate === undefined || candidate === '') continue;
           const num =
             typeof candidate === 'number'
@@ -1867,7 +1867,7 @@ function AppContent() {
 
       channel.on(
         'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'profiles', filter: `email=eq.${myEmailLower}` },
+        { event: 'UPDATE', schema: 'public', table: 'profiles', filter: `id=eq.${myUserId}` },
         (payload) => {
           const row = (payload.new || {}) as Record<string, unknown>;
           const nextCents = parseProfileCents(row);
@@ -1878,13 +1878,13 @@ function AppContent() {
       );
 
       // If the player returns from PayPal checkout (return_url = window.location.origin),
-      // immediately verify their latest profile balance from Supabase.
+      // immediately reload their authoritative profile balance directly from Supabase by user.id.
       const params = new URLSearchParams(window.location.search);
       if (params.has('token') || params.has('PayerID')) {
         void liveSupabase
           .from('profiles')
           .select('*')
-          .eq('email', myEmailLower)
+          .eq('id', myUserId)
           .maybeSingle()
           .then(({ data: profileRow }) => {
             if (!profileRow) return;
@@ -2184,6 +2184,7 @@ function AppContent() {
             updated.balanceCents > prevCents ? updated.balanceCents - prevCents : undefined;
           setUser(updated);
           syncFromUser(updated);
+          void refreshUser();
           triggerPaymentApprovedFeedback({
             amountCents: deltaCents,
             message: message || t('header.paymentApproved'),

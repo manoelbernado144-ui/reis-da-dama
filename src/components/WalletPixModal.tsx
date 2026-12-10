@@ -26,7 +26,13 @@ import {
   usdCentsToCurrencyCents,
 } from '../lib/format';
 import { getDateLocaleForLang, useI18n } from '../lib/i18n';
-import { saveUserLocalePreferencesToSupabase, supabase, useSupabaseClient } from '../lib/supabase';
+import {
+  confirmDepositInSupabaseForCurrentUser,
+  reloadAuthenticatedUserProfileFromSupabase,
+  saveUserLocalePreferencesToSupabase,
+  supabase,
+  useSupabaseClient,
+} from '../lib/supabase';
 import type { CurrencyCode, PaymentMethod, User, WalletTransaction } from '../types';
 import { WHATSAPP_SUPPORT_URL, WhatsAppIcon } from './WhatsAppSupport';
 
@@ -408,37 +414,51 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
       }
     };
 
-    const applyProfileBalanceUpdate = (nextCents: number) => {
+    const finalizeConfirmedDepositFromDb = async (opts?: {
+      depositAmountCents?: number;
+      ensurePersistInDb?: boolean;
+    }) => {
       if (cancelled || !user) return;
-      const baselineCents = baselineBalanceAtDepositRef.current ?? user.balanceCents;
-      if (nextCents <= baselineCents) return;
-      stopPolling();
       if (
         creditedPaymentKeysRef.current.has(paymentKey) ||
         creditedPaymentKeysRef.current.has(txId)
       ) {
         return;
       }
+      stopPolling();
       creditedPaymentKeysRef.current.add(paymentKey);
       creditedPaymentKeysRef.current.add(txId);
-      const updatedUser: User = {
-        ...user,
-        balanceCents: nextCents,
-        withdrawBalanceCents: nextCents,
-        saldoFichas: Math.round(nextCents / 100),
-        saldoDolar: Number((nextCents / 100).toFixed(2)),
-      };
+
+      const amountToConfirm =
+        typeof opts?.depositAmountCents === 'number' && opts.depositAmountCents > 0
+          ? opts.depositAmountCents
+          : activeDeposit.amountCents;
+
+      // 1) Resolve current authenticated user via supabase.auth.getUser()
+      // 2) Update balance strictly on profiles.eq('id', authUser.id) if not yet persisted
+      // 3) Reload authoritative balance directly from Supabase DB
+      const syncResult = opts?.ensurePersistInDb
+        ? await confirmDepositInSupabaseForCurrentUser({
+            depositAmountCents: amountToConfirm,
+            baselineBalanceCents: baselineBalanceAtDepositRef.current,
+            paymentId: paymentKey,
+          })
+        : await reloadAuthenticatedUserProfileFromSupabase();
+
+      const freshUser = syncResult.user || user;
+
       setActiveDeposit(null);
       setSavedPaymentId(null);
       setQrDataUrl(null);
-      onUserUpdated(updatedUser);
+      onUserUpdated(freshUser);
       loadTransactions();
+
       const approvedMessage =
         activeDeposit.paymentMethod === 'paypal'
           ? 'Pagamento PayPal confirmado! Saldo atualizado.'
           : 'Pagamento Aprovado! Saldo carregado.';
       if (onPixCredited) {
-        onPixCredited(approvedMessage, updatedUser);
+        onPixCredited(approvedMessage, freshUser);
       } else {
         playPaymentApprovedSound();
         setSuccessMsg(approvedMessage);
@@ -446,20 +466,25 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
       onClose();
     };
 
-    const myEmailLower = (user?.email || '').trim().toLowerCase();
-
     const checkSupabaseProfileBalance = async () => {
-      if (cancelled || !sbClient || !myEmailLower) return;
+      if (cancelled || !sbClient || !user) return;
       try {
+        const {
+          data: { user: authUser },
+        } = await sbClient.auth.getUser();
+        const authUserId = authUser?.id || user.id;
+        if (!authUserId || cancelled) return;
+
         const { data: profileRow, error: profileErr } = await sbClient
           .from('profiles')
           .select('*')
-          .eq('email', myEmailLower)
+          .eq('id', authUserId)
           .maybeSingle();
         if (profileErr || !profileRow || cancelled) return;
         const nextCents = extractProfileBalanceCents(profileRow as Record<string, unknown>);
-        if (nextCents !== null) {
-          applyProfileBalanceUpdate(nextCents);
+        const baselineCents = baselineBalanceAtDepositRef.current ?? user.balanceCents;
+        if (nextCents !== null && nextCents > baselineCents) {
+          await finalizeConfirmedDepositFromDb({ ensurePersistInDb: false });
         }
       } catch {
         // ignore transient Supabase read failure
@@ -490,45 +515,27 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
           user?: User;
         };
         if (cancelled) return;
-        if (data.status === 'approved' && data.paid && data.transaction && data.user) {
-          // Stop polling immediately and guarantee 1x credit only
-          stopPolling();
-          if (
-            creditedPaymentKeysRef.current.has(paymentKey) ||
-            creditedPaymentKeysRef.current.has(txId)
-          ) {
-            return;
-          }
-          creditedPaymentKeysRef.current.add(paymentKey);
-          creditedPaymentKeysRef.current.add(txId);
+        if (data.status === 'approved' && data.paid && data.transaction) {
+          const confirmedAmountCents =
+            data.transaction.amountCents > 0
+              ? data.transaction.amountCents
+              : activeDeposit.amountCents;
 
           // Increment `creditos` once in Firebase Firestore (`users/{uid}`)
           const valorCreditos =
-            data.transaction.amountCents > 0
-              ? Number((data.transaction.amountCents / 100).toFixed(2))
+            confirmedAmountCents > 0
+              ? Number((confirmedAmountCents / 100).toFixed(2))
               : paidValueCredits;
           await creditPixInFirestoreOnce({
             paymentId: paymentKey,
             valorCreditos,
           });
 
-          // Update balance live, show confirmation, and auto-close the modal
-          setActiveDeposit(null);
-          setSavedPaymentId(null);
-          setQrDataUrl(null);
-          onUserUpdated(data.user);
-          loadTransactions();
-          const approvedMessage =
-            activeDeposit.paymentMethod === 'paypal'
-              ? 'Pagamento PayPal confirmado! Saldo atualizado.'
-              : 'Pagamento Aprovado! Saldo carregado.';
-          if (onPixCredited) {
-            onPixCredited(approvedMessage, data.user);
-          } else {
-            playPaymentApprovedSound();
-            setSuccessMsg(approvedMessage);
-          }
-          onClose();
+          // Persist strictly to authenticated user.id row in Supabase and reload from DB
+          await finalizeConfirmedDepositFromDb({
+            depositAmountCents: confirmedAmountCents,
+            ensurePersistInDb: true,
+          });
         }
       } catch {
         // ignore transient polling failure
@@ -549,25 +556,24 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
     document.addEventListener('visibilitychange', handleReturnFocus);
 
     // Escuta em tempo real via Supabase Realtime:
-    // 1) tabela `profiles` (UPDATE filtrado pelo email do jogador logado -> saldo atualizado via webhook)
+    // 1) tabela `profiles` filtrada exatamente pelo `id` (user.id) do usuário autenticado
     // 2) tabela `pagamentos` (complementar)
-    let realtimeChannel = null;
-    if (sbClient) {
+    let realtimeChannel: ReturnType<typeof sbClient.channel> | null = null;
+    if (sbClient && user?.id) {
       const ch = sbClient.channel(`checkout-pay-${txId}`);
-      if (myEmailLower) {
-        ch.on(
-          'postgres_changes',
-          { event: 'UPDATE', schema: 'public', table: 'profiles', filter: `email=eq.${myEmailLower}` },
-          (payload) => {
-            if (cancelled || !user) return;
-            const row = (payload.new || {}) as Record<string, unknown>;
-            const nextCents = extractProfileBalanceCents(row);
-            if (nextCents !== null) {
-              applyProfileBalanceUpdate(nextCents);
-            }
-          },
-        );
-      }
+      ch.on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'profiles', filter: `id=eq.${user.id}` },
+        (payload) => {
+          if (cancelled || !user) return;
+          const row = (payload.new || {}) as Record<string, unknown>;
+          const nextCents = extractProfileBalanceCents(row);
+          const baselineCents = baselineBalanceAtDepositRef.current ?? user.balanceCents;
+          if (nextCents !== null && nextCents > baselineCents) {
+            void finalizeConfirmedDepositFromDb({ ensurePersistInDb: false });
+          }
+        },
+      );
       ch.on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'pagamentos' },
@@ -650,7 +656,7 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
             paid?: boolean;
             user?: User;
           };
-          if (data.status === 'approved' && data.paid && data.user) {
+          if (data.status === 'approved' && data.paid) {
             if (
               !creditedPaymentKeysRef.current.has(ref) &&
               !creditedPaymentKeysRef.current.has(tx.id)
@@ -662,7 +668,16 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
                 valorCreditos: Number((tx.amountCents / 100).toFixed(2)),
               });
             }
-            onUserUpdated(data.user);
+            const dbSync = await confirmDepositInSupabaseForCurrentUser({
+              depositAmountCents: tx.amountCents,
+              baselineBalanceCents: user?.balanceCents ?? null,
+              paymentId: ref,
+            });
+            if (dbSync.user) {
+              onUserUpdated(dbSync.user);
+            } else if (data.user) {
+              onUserUpdated(data.user);
+            }
             anyUpdated = true;
           } else if (data.status === 'rejected') {
             anyUpdated = true;
@@ -716,11 +731,25 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
       const valor = Number((brlCents / 100).toFixed(2));
       const CRIAR_PIX_URL = 'https://iprwsdaoioolygztjdzb.supabase.co/functions/v1/criar-pix';
 
+      const {
+        data: { user: authUser },
+      } = await supabase.auth.getUser();
+      const {
+        data: { session: authSession },
+      } = await supabase.auth.getSession();
+      const activeUserId = authUser?.id || user.id;
+      const activeEmail = authUser?.email || user.email;
+      const bearerToken = authSession?.access_token || token;
+
       const response = await fetch(CRIAR_PIX_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
+        },
         body: JSON.stringify({
-          email: user?.email,
+          user_id: activeUserId,
+          email: activeEmail,
           valor: Number(valor),
           fichas: Number(valor),
         }),
@@ -847,13 +876,20 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
         ? Math.round(localCents / 100)
         : Number((localCents / 100).toFixed(2));
 
+      const {
+        data: { user: authUser },
+      } = await supabase.auth.getUser();
+      const activeUserId = authUser?.id || user.id;
+      const activeEmail = authUser?.email || user.email;
+
       const payloadBody = {
+        user_id: activeUserId,
         valor,
         moeda: selectedCurrency,
         currency_code: selectedCurrency,
         valor_brl: Number((brlCents / 100).toFixed(2)),
         return_url: window.location.origin,
-        email: user?.email,
+        email: activeEmail,
       };
 
       const extractEdgeErrorDetail = async (errObj: { message?: string; context?: unknown }): Promise<string> => {

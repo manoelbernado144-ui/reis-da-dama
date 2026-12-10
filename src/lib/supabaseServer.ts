@@ -3089,7 +3089,7 @@ export async function approveSupabasePaymentAndCreditFichas(input: {
       });
     }
 
-    // 3. Resolve profile in `profiles` and increment ONLY `saldo_fichas`
+    // 3. Resolve profile in `profiles` strictly by authenticated `user_id` FIRST (never update an unlinked row)
     const targetEmail =
       normalizedEmail ||
       extractFirstString((pagRow || pedRow || {}) as Record<string, unknown>, ['email']).toLowerCase();
@@ -3097,50 +3097,94 @@ export async function approveSupabasePaymentAndCreditFichas(input: {
       (input.userId && UUID_REGEX.test(input.userId) ? input.userId : '') ||
       extractFirstString((pagRow || {}) as Record<string, unknown>, ['user_id']);
 
-    let profileRow: { id: string; email?: string | null; saldo_fichas?: unknown } | null = null;
+    // If user_id is missing on the payment row, resolve the authentic Supabase Auth user ID by email
+    if (!targetUserId && targetEmail) {
+      try {
+        const { data: authList } = await client.auth.admin.listUsers({ page: 1, perPage: 200 });
+        const matchedAuth = authList?.users?.find(
+          (u) => (u.email || '').trim().toLowerCase() === targetEmail,
+        );
+        if (matchedAuth?.id && UUID_REGEX.test(matchedAuth.id)) {
+          targetUserId = matchedAuth.id;
+        }
+      } catch {
+        // fallback to profile lookup below
+      }
+    }
+
+    const profileHasBalanceCol = Boolean(schemas.profiles?.some((c) => c.name === 'balance'));
+    const profileSelectCols = profileHasBalanceCol ? 'id, email, saldo_fichas, balance' : 'id, email, saldo_fichas';
+
+    let profileRow: { id: string; email?: string | null; saldo_fichas?: unknown; balance?: unknown } | null = null;
     if (targetUserId && UUID_REGEX.test(targetUserId)) {
       const { data } = await client
         .from('profiles')
-        .select('id, email, saldo_fichas')
+        .select(profileSelectCols)
         .eq('id', targetUserId)
         .maybeSingle();
-      if (data) profileRow = data as { id: string; email?: string | null; saldo_fichas?: unknown };
+      if (data) {
+        profileRow = data as unknown as {
+          id: string;
+          email?: string | null;
+          saldo_fichas?: unknown;
+          balance?: unknown;
+        };
+      }
     }
     if (!profileRow && targetEmail) {
       const { data } = await client
         .from('profiles')
-        .select('id, email, saldo_fichas')
+        .select(profileSelectCols)
         .ilike('email', targetEmail)
+        .not('id', 'is', null)
         .limit(1);
       if (Array.isArray(data) && data.length > 0) {
-        profileRow = data[0] as { id: string; email?: string | null; saldo_fichas?: unknown };
+        profileRow = data[0] as unknown as {
+          id: string;
+          email?: string | null;
+          saldo_fichas?: unknown;
+          balance?: unknown;
+        };
         targetUserId = profileRow.id;
       }
     }
 
-    if (!profileRow) {
+    if (!profileRow || !UUID_REGEX.test(profileRow.id)) {
       return {
         ok: true,
         alreadyApproved: false,
         credited: false,
         userId: targetUserId || undefined,
         email: targetEmail || undefined,
-        error: 'Pagamento aprovado, mas perfil não encontrado em profiles.',
+        error: 'Pagamento aprovado, mas perfil autenticado não encontrado em profiles.',
       };
     }
 
-    const currentFichas = Number(profileRow.saldo_fichas ?? 0);
+    const rawExisting = profileRow.saldo_fichas ?? profileRow.balance ?? 0;
+    const currentFichas = Number(rawExisting);
     const safeCurrentFichas = Number.isFinite(currentFichas) && currentFichas >= 0 ? currentFichas : 0;
     const nextSaldoFichas = Number((safeCurrentFichas + valorReais).toFixed(2));
 
-    const { error: updProfErr } = await client
+    const updateFields: Record<string, unknown> = { saldo_fichas: nextSaldoFichas };
+    if (profileHasBalanceCol) {
+      updateFields.balance = nextSaldoFichas;
+    }
+
+    const { data: updatedRow, error: updProfErr } = await client
       .from('profiles')
-      .update({ saldo_fichas: nextSaldoFichas })
-      .eq('id', profileRow.id);
+      .update(updateFields)
+      .eq('id', profileRow.id)
+      .select(profileSelectCols)
+      .maybeSingle();
 
     if (updProfErr) {
       return { ok: false, error: updProfErr.message };
     }
+
+    const verifiedRow = (updatedRow || {}) as Record<string, unknown>;
+    const verifiedFichas = Number(verifiedRow.saldo_fichas ?? verifiedRow.balance ?? nextSaldoFichas);
+    const finalSaldoFichas =
+      Number.isFinite(verifiedFichas) && verifiedFichas >= 0 ? verifiedFichas : nextSaldoFichas;
 
     return {
       ok: true,
@@ -3148,8 +3192,8 @@ export async function approveSupabasePaymentAndCreditFichas(input: {
       credited: true,
       userId: profileRow.id,
       email: (profileRow.email || targetEmail || '').toLowerCase(),
-      newSaldoFichas: nextSaldoFichas,
-      newBalanceCents: Math.round(nextSaldoFichas * 100),
+      newSaldoFichas: finalSaldoFichas,
+      newBalanceCents: Math.round(finalSaldoFichas * 100),
     };
   } catch (err) {
     return {
@@ -3505,14 +3549,15 @@ async function resolveProfileSaldoRow(
 ): Promise<{ id: string; email: string; saldoFichasCents: number } | null> {
   const normalizedEmail = (email || '').trim().toLowerCase();
 
-  if (normalizedEmail) {
-    const { data: byEmail, error: byEmailErr } = await client
+  // ALWAYS prioritize exact authenticated `user.id` match before email fallback
+  if (userId && UUID_REGEX.test(userId)) {
+    const { data: byId, error: byIdErr } = await client
       .from('profiles')
       .select('id, email, saldo_fichas')
-      .ilike('email', normalizedEmail)
-      .limit(1);
-    if (!byEmailErr && Array.isArray(byEmail) && byEmail.length > 0) {
-      const row = byEmail[0] as { id: string; email?: string | null; saldo_fichas?: unknown };
+      .eq('id', userId)
+      .maybeSingle();
+    if (!byIdErr && byId) {
+      const row = byId as { id: string; email?: string | null; saldo_fichas?: unknown };
       const rawFichas = Number(row.saldo_fichas ?? 0);
       const safeFichas = Number.isFinite(rawFichas) && rawFichas >= 0 ? rawFichas : 0;
       return {
@@ -3523,14 +3568,14 @@ async function resolveProfileSaldoRow(
     }
   }
 
-  if (userId && UUID_REGEX.test(userId)) {
-    const { data: byId, error: byIdErr } = await client
+  if (normalizedEmail) {
+    const { data: byEmail, error: byEmailErr } = await client
       .from('profiles')
       .select('id, email, saldo_fichas')
-      .eq('id', userId)
-      .maybeSingle();
-    if (!byIdErr && byId) {
-      const row = byId as { id: string; email?: string | null; saldo_fichas?: unknown };
+      .ilike('email', normalizedEmail)
+      .limit(1);
+    if (!byEmailErr && Array.isArray(byEmail) && byEmail.length > 0) {
+      const row = byEmail[0] as { id: string; email?: string | null; saldo_fichas?: unknown };
       const rawFichas = Number(row.saldo_fichas ?? 0);
       const safeFichas = Number.isFinite(rawFichas) && rawFichas >= 0 ? rawFichas : 0;
       return {

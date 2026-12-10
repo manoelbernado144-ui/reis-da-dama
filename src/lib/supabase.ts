@@ -325,7 +325,7 @@ export async function fetchOrSyncSupabaseUserProfile(
   }
 
   const row = profileRow || {};
-  const rawFichas = readNum(row.saldo_fichas ?? row.saldo ?? 0);
+  const rawFichas = readNum(row.saldo_fichas ?? row.balance ?? row.saldo ?? 0);
   const safeFichas = rawFichas >= 0 ? rawFichas : 0;
   const rawDolar = readNum(row.saldo_dolar ?? 0);
   const safeDolar = rawDolar >= 0 ? rawDolar : 0;
@@ -382,6 +382,209 @@ export async function fetchOrSyncSupabaseUserProfile(
     createdAt:
       readStr(row, ['created_at']) || authUser.created_at || new Date().toISOString(),
   };
+}
+
+function readProfileBalanceCentsFromRow(row: Record<string, unknown> | null | undefined): number {
+  if (!row || typeof row !== 'object') return 0;
+  for (const candidate of [row.saldo_fichas, row.balance, row.saldo, row.saldo_brl]) {
+    if (candidate === null || candidate === undefined || candidate === '') continue;
+    const n = readNum(candidate);
+    if (Number.isFinite(n) && n >= 0) {
+      return Math.round(n * 100);
+    }
+  }
+  return 0;
+}
+
+/**
+ * Reloads the currently authenticated user's profile and balance directly from Supabase
+ * using `supabase.auth.getUser()` and `profiles.eq('id', user.id)`.
+ */
+export async function reloadAuthenticatedUserProfileFromSupabase(): Promise<{
+  ok: boolean;
+  user: User | null;
+  authUserId: string | null;
+  balanceCents: number | null;
+  error?: string;
+}> {
+  try {
+    const {
+      data: { user: authUser },
+      error: authErr,
+    } = await supabase.auth.getUser();
+    if (authErr || !authUser?.id) {
+      return {
+        ok: false,
+        user: null,
+        authUserId: null,
+        balanceCents: null,
+        error: authErr?.message || 'Usuário autenticado não encontrado.',
+      };
+    }
+
+    const freshUser = await fetchOrSyncSupabaseUserProfile(authUser, { isRegister: false });
+    return {
+      ok: true,
+      user: freshUser,
+      authUserId: authUser.id,
+      balanceCents: freshUser.balanceCents,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      user: null,
+      authUserId: null,
+      balanceCents: null,
+      error: err instanceof Error ? err.message : 'Erro ao recarregar saldo do Supabase.',
+    };
+  }
+}
+
+/**
+ * Deposit confirmation guard & persistence bound strictly to the authenticated user:
+ * 1) Resolves the current logged-in user via `supabase.auth.getUser()`
+ * 2) Reads `public.profiles` strictly by `.eq('id', authUser.id)`
+ * 3) If the confirmed deposit has not yet been written to that exact `authUser.id` row,
+ *    updates the balance strictly on `.eq('id', authUser.id)` (never an unlinked row)
+ * 4) Reloads the authoritative user & balance directly from Supabase instead of summing local state
+ */
+export async function confirmDepositInSupabaseForCurrentUser(params: {
+  depositAmountCents: number;
+  baselineBalanceCents?: number | null;
+  paymentId?: string;
+}): Promise<{
+  ok: boolean;
+  user: User | null;
+  balanceCents: number | null;
+  persistedNow: boolean;
+  error?: string;
+}> {
+  try {
+    // 1) Always fetch the current authenticated user from Supabase Auth
+    const {
+      data: { user: authUser },
+      error: authErr,
+    } = await supabase.auth.getUser();
+
+    if (authErr || !authUser?.id) {
+      return {
+        ok: false,
+        user: null,
+        balanceCents: null,
+        persistedNow: false,
+        error: authErr?.message || 'Sessão inválida ao confirmar depósito.',
+      };
+    }
+
+    const userId = authUser.id;
+    const userEmail = (authUser.email || '').trim().toLowerCase();
+    const safeDepositCents = Math.max(0, Math.round(params.depositAmountCents || 0));
+
+    // 2) Read the exact profile row linked to this authenticated user.id
+    const { data: existingProfile, error: selectErr } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', userId)
+      .maybeSingle();
+
+    let persistedNow = false;
+
+    if (!selectErr && safeDepositCents > 0) {
+      const profileRec =
+        existingProfile && typeof existingProfile === 'object'
+          ? (existingProfile as Record<string, unknown>)
+          : null;
+      const currentDbCents = readProfileBalanceCentsFromRow(profileRec);
+      const baselineCents =
+        typeof params.baselineBalanceCents === 'number' && Number.isFinite(params.baselineBalanceCents)
+          ? Math.max(0, Math.round(params.baselineBalanceCents))
+          : null;
+
+      // Avoid double-crediting if webhook/server already incremented this exact authUser.id row
+      const alreadyReflectedInDb =
+        baselineCents !== null && currentDbCents >= baselineCents + safeDepositCents;
+
+      if (!alreadyReflectedInDb) {
+        const nextBalanceReais = Number(((currentDbCents + safeDepositCents) / 100).toFixed(2));
+        const hasBalanceCol = profileRec ? 'balance' in profileRec : false;
+        const hasSaldoFichasCol = profileRec ? 'saldo_fichas' in profileRec : true;
+
+        const updatePayload: Record<string, unknown> = {};
+        if (hasSaldoFichasCol) updatePayload.saldo_fichas = nextBalanceReais;
+        if (hasBalanceCol) updatePayload.balance = nextBalanceReais;
+        if (Object.keys(updatePayload).length === 0) {
+          updatePayload.saldo_fichas = nextBalanceReais;
+        }
+
+        if (profileRec) {
+          // Update ONLY the exact row for this authenticated user.id
+          const { error: updErr } = await supabase
+            .from('profiles')
+            .update(updatePayload)
+            .eq('id', userId);
+
+          if (!updErr) {
+            persistedNow = true;
+          } else if (hasBalanceCol && hasSaldoFichasCol) {
+            // Retry with saldo_fichas only if dual-column update failed
+            const { error: retryFichasErr } = await supabase
+              .from('profiles')
+              .update({ saldo_fichas: nextBalanceReais })
+              .eq('id', userId);
+            if (!retryFichasErr) {
+              persistedNow = true;
+            } else {
+              const { error: retryBalanceErr } = await supabase
+                .from('profiles')
+                .update({ balance: nextBalanceReais })
+                .eq('id', userId);
+              if (!retryBalanceErr) persistedNow = true;
+            }
+          } else if (!hasBalanceCol) {
+            const { error: retryBalanceErr } = await supabase
+              .from('profiles')
+              .update({ balance: nextBalanceReais })
+              .eq('id', userId);
+            if (!retryBalanceErr) persistedNow = true;
+          }
+        } else {
+          // Ensure row exists strictly linked to authUser.id (never an unlinked row)
+          const fallbackName =
+            readStr((authUser.user_metadata || {}) as Record<string, unknown>, ['nome', 'name']) ||
+            (userEmail ? userEmail.split('@')[0] : 'Jogador');
+          const { error: upsertErr } = await supabase
+            .from('profiles')
+            .upsert(
+              {
+                id: userId,
+                email: userEmail,
+                nome: fallbackName,
+                saldo_fichas: nextBalanceReais,
+              },
+              { onConflict: 'id' },
+            );
+          if (!upsertErr) persistedNow = true;
+        }
+      }
+    }
+
+    // 3) Always reload the authoritative user & balance directly from Supabase DB
+    const freshUser = await fetchOrSyncSupabaseUserProfile(authUser, { isRegister: false });
+    return {
+      ok: true,
+      user: freshUser,
+      balanceCents: freshUser.balanceCents,
+      persistedNow,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      user: null,
+      balanceCents: null,
+      persistedNow: false,
+      error: err instanceof Error ? err.message : 'Erro ao confirmar saldo no Supabase.',
+    };
+  }
 }
 
 export async function resolveCriarPixUrl(): Promise<string> {

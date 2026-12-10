@@ -27,11 +27,46 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
+    const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const body = (await req.json().catch(() => ({}))) as {
+      user_id?: unknown;
       email?: unknown;
       valor?: unknown;
       fichas?: unknown;
     };
+
+    let verifiedUserId = '';
+    let verifiedEmail = '';
+    const authHeader = req.headers.get('Authorization') ?? '';
+    const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+    const supabaseUrl = (Deno.env.get('SUPABASE_URL') || '').trim().replace(/\/+$/, '');
+    const supabaseAnonKey = (Deno.env.get('SUPABASE_ANON_KEY') || '').trim();
+    if (bearerToken && supabaseUrl && supabaseAnonKey) {
+      const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
+        headers: {
+          Authorization: `Bearer ${bearerToken}`,
+          apikey: supabaseAnonKey,
+        },
+      });
+      if (userRes.ok) {
+        const userJson = (await userRes.json().catch(() => null)) as {
+          id?: string;
+          email?: string;
+        } | null;
+        if (typeof userJson?.id === 'string' && UUID_REGEX.test(userJson.id.trim())) {
+          verifiedUserId = userJson.id.trim();
+        }
+        if (typeof userJson?.email === 'string' && userJson.email.trim()) {
+          verifiedEmail = userJson.email.trim().toLowerCase();
+        }
+      }
+    }
+
+    const userId =
+      verifiedUserId ||
+      (typeof body.user_id === 'string' && UUID_REGEX.test(body.user_id.trim())
+        ? body.user_id.trim()
+        : '');
 
     const rawValor = body.valor ?? body.fichas;
     const valorNum =
@@ -46,9 +81,10 @@ Deno.serve(async (req: Request) => {
     }
 
     const email =
-      typeof body.email === 'string' && body.email.trim()
+      verifiedEmail ||
+      (typeof body.email === 'string' && body.email.trim()
         ? body.email.trim().toLowerCase()
-        : 'jogador@reisdadama.com';
+        : 'jogador@reisdadama.com');
 
     const mpToken = (
       Deno.env.get('MERCADO_PAGO_ACCESS_TOKEN') ||
@@ -76,10 +112,12 @@ Deno.serve(async (req: Request) => {
         transaction_amount: transactionAmount,
         description: `Recarga Reis da Dama (R$ ${transactionAmount.toFixed(2).replace('.', ',')})`,
         payment_method_id: 'pix',
+        ...(userId ? { external_reference: userId } : {}),
         payer: {
           email,
         },
         metadata: {
+          ...(userId ? { user_id: userId } : {}),
           email,
           valor: transactionAmount,
           fichas: transactionAmount,
@@ -115,6 +153,7 @@ Deno.serve(async (req: Request) => {
 
     return jsonResponse({
       id: mpJson.id,
+      user_id: userId || null,
       status: mpJson.status || 'pending',
       valor: transactionAmount,
       qr_code: qrCode,

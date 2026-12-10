@@ -4828,6 +4828,12 @@ async function startServer() {
           input.tx.status = 'paid';
           input.tx.processedAt = nowIso;
         }
+        if (targetUser) {
+          const liveCents = await getSupabaseSaldoFichasCents(targetUser.id, targetUser.email);
+          if (liveCents !== null) {
+            targetUser.balanceCents = liveCents;
+          }
+        }
         persistStore(store);
         return {
           credited: false,
@@ -4836,11 +4842,17 @@ async function startServer() {
         };
       }
 
-      const resolvedBalanceCents =
+      const freshDbCents =
         typeof sbResult.newBalanceCents === 'number'
           ? sbResult.newBalanceCents
           : targetUser
-            ? targetUser.balanceCents + input.amountCents
+            ? await getSupabaseSaldoFichasCents(targetUser.id, targetUser.email)
+            : null;
+      const resolvedBalanceCents =
+        typeof freshDbCents === 'number'
+          ? freshDbCents
+          : targetUser
+            ? targetUser.balanceCents
             : undefined;
 
       if (input.tx && input.tx.status === 'pending') {
@@ -5531,11 +5543,19 @@ async function startServer() {
         createdAt: sbRow!.createdAt,
       };
 
+      const syncTargetUserFromDb = async () => {
+        const liveCents = await getSupabaseSaldoFichasCents(targetUser.id, targetUser.email);
+        if (liveCents !== null) {
+          targetUser.balanceCents = liveCents;
+        }
+      };
+
       if (
         effectiveTx.status === 'paid' ||
         effectiveTx.status === 'approved' ||
         effectiveTx.status === 'completed'
       ) {
+        await syncTargetUserFromDb();
         res.json({
           status: 'approved',
           paid: true,
@@ -5564,6 +5584,7 @@ async function startServer() {
           amountCents: effectiveTx.amountCents,
           createdAt: effectiveTx.createdAt,
         });
+        await syncTargetUserFromDb();
         effectiveTx.status = 'paid';
         res.json({
           status: 'approved',
@@ -5577,6 +5598,7 @@ async function startServer() {
       if (effectiveTx.paymentMethod === 'paypal') {
         const ppSettled = await verifyAndSettlePayPalOrder(paymentRef, localTx);
         if (ppSettled.approved) {
+          await syncTargetUserFromDb();
           effectiveTx.status = 'paid';
           res.json({
             status: 'approved',
@@ -5615,6 +5637,7 @@ async function startServer() {
             descricao: `Pagamento Pix aprovado (${targetUser.email})`,
           });
         }
+        await syncTargetUserFromDb();
         effectiveTx.status = 'paid';
         res.json({
           status: 'approved',

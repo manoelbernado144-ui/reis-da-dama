@@ -45,6 +45,7 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Usuário não autenticado' }, 401);
     }
 
+    let verifiedUserId: string | undefined;
     let verifiedEmail: string | undefined;
     const supabaseUrl = (Deno.env.get('SUPABASE_URL') || '').trim().replace(/\/+$/, '');
     const supabaseAnonKey = (Deno.env.get('SUPABASE_ANON_KEY') || '').trim();
@@ -58,7 +59,13 @@ Deno.serve(async (req: Request) => {
       if (!userRes.ok) {
         return jsonResponse({ error: 'Usuário não autenticado' }, 401);
       }
-      const userJson = (await userRes.json().catch(() => null)) as { email?: string } | null;
+      const userJson = (await userRes.json().catch(() => null)) as {
+        id?: string;
+        email?: string;
+      } | null;
+      if (typeof userJson?.id === 'string' && userJson.id.trim()) {
+        verifiedUserId = userJson.id.trim();
+      }
       if (typeof userJson?.email === 'string' && userJson.email.trim()) {
         verifiedEmail = userJson.email.trim().toLowerCase();
       }
@@ -134,7 +141,8 @@ Deno.serve(async (req: Request) => {
     }
 
     const safeReturnUrl = isSafeReturnUrl(body.return_url);
-    const emailTag =
+    const customTag =
+      verifiedUserId ||
       verifiedEmail ||
       (typeof body.email === 'string' && body.email.trim()
         ? body.email.trim().toLowerCase().slice(0, 120)
@@ -151,7 +159,7 @@ Deno.serve(async (req: Request) => {
         intent: 'CAPTURE',
         purchase_units: [
           {
-            ...(emailTag ? { custom_id: emailTag } : {}),
+            ...(customTag ? { custom_id: customTag } : {}),
             description: `Recarga Reis da Dama (${currencyCode} ${formattedValue})`,
             amount: {
               currency_code: currencyCode,
@@ -187,6 +195,7 @@ Deno.serve(async (req: Request) => {
 
     return jsonResponse({
       id: orderJson.id,
+      user_id: verifiedUserId || null,
       status: orderJson.status || 'CREATED',
       currency_code: currencyCode,
       valor: Number(formattedValue),
