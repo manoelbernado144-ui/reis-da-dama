@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Check,
+  Clock,
   Copy,
   Gift,
   Instagram,
@@ -23,6 +24,7 @@ import {
   fetchRegisteredPlayersForInvite,
   sendInviteEmailViaEdgeFunction,
 } from '../lib/inviteEmail';
+import { getInviteRemainingSeconds, isInviteExpired } from '../lib/roomInvitesSupabase';
 import { useSocial } from '../lib/socialContext';
 import type { OnlineGameType, ReferralOverview, RoomInviteItem, User } from '../types';
 import { buildInviteUrl, trackInviteShare } from './InviteModal';
@@ -46,9 +48,18 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
   onOpenInviteModal,
 }) => {
   const { lang, t } = useI18n();
-  const { invites, onlinePlayers, sendRoomInvite, acceptRoomInvite, declineRoomInvite, inviteBack } = useSocial();
+  const {
+    invites,
+    onlinePlayers,
+    sendRoomInvite,
+    acceptRoomInvite,
+    declineRoomInvite,
+    inviteBack,
+    enterInvitedRoomDirect,
+  } = useSocial();
 
   const [inviteTab, setInviteTab] = useState<'incoming' | 'outgoing'>('incoming');
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [inviteBackOpenId, setInviteBackOpenId] = useState<string | null>(null);
   const [registeredPlayers, setRegisteredPlayers] = useState<RegisteredInviteCandidate[]>([]);
   const [loadingRegistered, setLoadingRegistered] = useState(false);
@@ -60,6 +71,11 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [instaCopied, setInstaCopied] = useState(false);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const loadRegisteredPlayers = useCallback(async () => {
     if (!user) return;
@@ -156,8 +172,8 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
 
     try {
       if (ONLINE_GAME_SET.has(gameType)) {
-        // sendRoomInvite dispatches both live WS invite and send-invite-email Edge Function
-        sendRoomInvite(
+        // sendRoomInvite creates the active Supabase room (60s TTL), broadcasts via Realtime, and triggers send-invite-email
+        await sendRoomInvite(
           {
             id: target.id,
             name: target.name,
@@ -298,20 +314,29 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
               const peerAvatar = isIncoming ? inv.fromAvatarUrl : inv.toAvatarUrl;
               const gameName = formatGameNameByLang(inv.gameType, lang);
               const pickerOpen = inviteBackOpenId === inv.id;
+              const remainingSeconds = getInviteRemainingSeconds(inv.expiresAt, nowMs);
+              const isExpired =
+                inv.status === 'expired' ||
+                (inv.status === 'pending' && Boolean(inv.expiresAt) && isInviteExpired(inv.expiresAt, nowMs));
+              const effectiveStatus = isExpired ? 'expired' : inv.status;
 
               const statusColor =
-                inv.status === 'accepted'
+                effectiveStatus === 'accepted'
                   ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                  : inv.status === 'declined'
+                  : effectiveStatus === 'declined'
                     ? 'border-red-500/40 bg-red-500/15 text-red-300'
-                    : 'border-[#FACC15]/40 bg-[#FACC15]/10 text-[#FACC15]';
+                    : effectiveStatus === 'expired'
+                      ? 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                      : 'border-[#FACC15]/40 bg-[#FACC15]/10 text-[#FACC15]';
 
               const statusLabel =
-                inv.status === 'accepted'
+                effectiveStatus === 'accepted'
                   ? t('myInvites.statusAccepted')
-                  : inv.status === 'declined'
+                  : effectiveStatus === 'declined'
                     ? t('myInvites.statusDeclined')
-                    : t('myInvites.statusPending');
+                    : effectiveStatus === 'expired'
+                      ? 'Expirado'
+                      : t('myInvites.statusPending');
 
               return (
                 <div
@@ -347,22 +372,33 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
                           >
                             {statusLabel}
                           </span>
+                          {effectiveStatus === 'pending' && remainingSeconds > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-extrabold text-emerald-300">
+                              <Clock className="h-3 w-3" />
+                              {remainingSeconds}s
+                            </span>
+                          )}
                         </div>
                         <p className="mt-1 text-xs text-zinc-300">
                           {isIncoming
                             ? t('myInvites.invitedYouFor', { game: gameName })
                             : t('myInvites.youInvitedFor', { game: gameName })}
+                          {inv.roomCode ? (
+                            <span className="ml-2 font-mono text-[11px] font-bold text-[#FACC15]">
+                              · Sala #{inv.roomCode}
+                            </span>
+                          ) : null}
                         </p>
                       </div>
                     </div>
 
-                    {/* Action Buttons: Accept, Decline, Invite Back */}
+                    {/* Action Buttons: Accept, Decline, Enter Active Room, Invite Back */}
                     <div className="flex flex-wrap items-center gap-2">
-                      {isIncoming && inv.status === 'pending' && (
+                      {isIncoming && effectiveStatus === 'pending' && (
                         <>
                           <button
                             type="button"
-                            onClick={() => acceptRoomInvite(inv.id)}
+                            onClick={() => void acceptRoomInvite(inv.id)}
                             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-500 px-4 text-xs font-extrabold text-black uppercase transition-colors hover:bg-emerald-400"
                           >
                             <Play className="h-3.5 w-3.5 fill-black" />
@@ -377,6 +413,17 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
                             <span>{t('myInvites.decline')}</span>
                           </button>
                         </>
+                      )}
+
+                      {effectiveStatus === 'accepted' && inv.roomCode && (
+                        <button
+                          type="button"
+                          onClick={() => enterInvitedRoomDirect(inv)}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-500 px-4 text-xs font-extrabold text-black uppercase transition-colors hover:bg-emerald-400"
+                        >
+                          <Play className="h-3.5 w-3.5 fill-black" />
+                          <span>Entrar na Sala #{inv.roomCode}</span>
+                        </button>
                       )}
 
                       <button

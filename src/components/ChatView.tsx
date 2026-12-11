@@ -97,10 +97,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setManualTranslated((prev) => ({ ...prev, [msgId]: !prev[msgId] }));
   }
 
-  function handleInviteFromMessage(msg: ChatMessage, gameType: OnlineGameType) {
+  async function handleInviteFromMessage(msg: ChatMessage, gameType: OnlineGameType) {
     const detected = msg.lang || detectMessageLanguage(msg.text);
     const meta = getLangMeta(detected);
-    sendRoomInvite(
+    setInvitePickerMsgId(null);
+    const created = await sendRoomInvite(
       {
         id: msg.userId,
         name: msg.userName,
@@ -110,11 +111,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
       },
       gameType,
     );
-    setInvitePickerMsgId(null);
-    setInvitedMsgIds((prev) => ({ ...prev, [msg.id]: true }));
-    window.setTimeout(() => {
-      setInvitedMsgIds((prev) => ({ ...prev, [msg.id]: false }));
-    }, 3500);
+    if (created) {
+      setInvitedMsgIds((prev) => ({ ...prev, [msg.id]: true }));
+      window.setTimeout(() => {
+        setInvitedMsgIds((prev) => ({ ...prev, [msg.id]: false }));
+      }, 6000);
+    }
   }
 
   const typingBannerText =

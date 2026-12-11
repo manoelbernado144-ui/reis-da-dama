@@ -25,6 +25,7 @@ import {
   HeaderBellGlobeControls,
   type HeaderAlertItem,
 } from './components/HeaderBellGlobeControls';
+import { IncomingInviteAlert } from './components/IncomingInviteAlert';
 import { InviteModal } from './components/InviteModal';
 import { LanguageSettingsModal } from './components/LanguageSettingsModal';
 import { MyInvitesView } from './components/MyInvitesView';
@@ -611,6 +612,9 @@ const AppShell: React.FC<AppShellProps> = ({
           </div>
         </div>
       </header>
+
+      {/* Real-time Incoming Room Invite Alert (60s countdown + Accept/Decline) */}
+      <IncomingInviteAlert />
 
       {/* Live Social Toast Banner */}
       {toastText && (
@@ -1997,8 +2001,11 @@ function AppContent() {
         setAuthModalOpen(true);
         return;
       }
-      if (invite.roomCode) {
-        setPendingRoomAction({ gameType, joinCode: invite.roomCode });
+      const sharedJoinCode = (invite.roomCode || invite.roomId || invite.id || '')
+        .trim()
+        .toUpperCase();
+      if (sharedJoinCode) {
+        setPendingRoomAction({ gameType, joinCode: sharedJoinCode });
       }
       openGameMode(gameType);
     },

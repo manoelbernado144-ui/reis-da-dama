@@ -423,7 +423,8 @@ export const DamaGame: React.FC<DamaGameProps> = ({
         }
       }
 
-      if (!targetRoom && typeof requiredStake !== 'number') {
+      const isInvitedRoomCode = /^INV-[A-Z0-9]{6,16}$/i.test(trimmed);
+      if (!targetRoom && typeof requiredStake !== 'number' && !isInvitedRoomCode) {
         setError('Sala não encontrada ou já iniciada.');
         return;
       }
@@ -431,7 +432,7 @@ export const DamaGame: React.FC<DamaGameProps> = ({
       const targetStakeCents =
         typeof requiredStake === 'number' && requiredStake > 0
           ? requiredStake
-          : Number(targetRoom?.stakeCents || 0);
+          : Number(targetRoom?.stakeCents || (isInvitedRoomCode ? Math.max(200, stakeCents || 200) : 0));
 
       if (targetStakeCents > 0) {
         const entry = await entrarNaPartida({

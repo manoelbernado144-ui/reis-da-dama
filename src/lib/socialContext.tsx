@@ -19,6 +19,18 @@ import type {
 } from '../types';
 import { formatGameNameByLang, useI18n } from './i18n';
 import { buildDirectRoomLink, sendInviteEmailViaEdgeFunction } from './inviteEmail';
+import {
+  INVITE_REALTIME_CHANNEL,
+  INVITE_ROOMS_TABLE,
+  INVITE_TTL_MS,
+  type SupabaseRoomInviteRow,
+  acceptSupabaseInvitedRoom,
+  createSupabaseInvitedRoom,
+  fetchUserRoomInvitesFromSupabase,
+  isInviteExpired,
+  mapSupabaseRoomRowToInvite,
+  updateSupabaseInvitedRoomStatus,
+} from './roomInvitesSupabase';
 import { isSupabaseConfigured, supabase } from './supabase';
 import {
   detectMessageLanguage,
@@ -37,6 +49,9 @@ interface SocialContextValue {
   unreadCount: number;
   invites: RoomInviteItem[];
   pendingIncomingInvitesCount: number;
+  activeIncomingInviteAlert: RoomInviteItem | null;
+  dismissIncomingInviteAlert: () => void;
+  enterInvitedRoomDirect: (invite: RoomInviteItem) => void;
   wsConnected: boolean;
   chatConnected: boolean;
   chatLoading: boolean;
@@ -55,8 +70,8 @@ interface SocialContextValue {
     },
     gameType: OnlineGameType,
     roomCode?: string,
-  ) => void;
-  acceptRoomInvite: (inviteId: string) => void;
+  ) => Promise<RoomInviteItem | null>;
+  acceptRoomInvite: (inviteId: string) => Promise<void>;
   declineRoomInvite: (inviteId: string) => void;
   inviteBack: (invite: RoomInviteItem, gameType: OnlineGameType) => void;
   markNotificationRead: (id: string) => void;
@@ -100,16 +115,18 @@ interface ServerPresencePlayer {
 
 interface ServerInvitePayload {
   id: string;
+  roomId?: string;
   fromUserId: string;
   fromUserName: string;
   toUserId: string;
   toUserName: string;
   gameType: OnlineGameType;
-  status: 'pending' | 'accepted' | 'declined';
+  status: 'pending' | 'accepted' | 'declined' | 'expired';
   roomCode?: string;
   fromLang?: LangCode;
   toLang?: LangCode;
   createdAt: string;
+  expiresAt?: string;
 }
 
 function makeUserAvatar(name: string): string {
@@ -243,8 +260,16 @@ function mapServerInvite(
   const direction: 'incoming' | 'outgoing' =
     currentUserId && inv.fromUserId === currentUserId ? 'outgoing' : 'incoming';
 
+  const createdMs = Date.parse(inv.createdAt);
+  const expiresAt =
+    inv.expiresAt ||
+    new Date((Number.isFinite(createdMs) ? createdMs : Date.now()) + INVITE_TTL_MS).toISOString();
+  const effectiveStatus: RoomInviteItem['status'] =
+    inv.status === 'pending' && isInviteExpired(expiresAt) ? 'expired' : inv.status;
+
   return {
     id: inv.id,
+    roomId: inv.roomId || inv.id,
     direction,
     fromUserId: inv.fromUserId,
     fromUserName: inv.fromUserName,
@@ -258,9 +283,25 @@ function mapServerInvite(
     toAvatarUrl: makeUserAvatar(inv.toUserName),
     gameType: inv.gameType,
     roomCode: inv.roomCode,
-    status: inv.status,
+    status: effectiveStatus,
+    roomStatus:
+      effectiveStatus === 'accepted'
+        ? 'active'
+        : effectiveStatus === 'declined'
+          ? 'declined'
+          : effectiveStatus === 'expired'
+            ? 'expired'
+            : 'waiting',
     createdAt: inv.createdAt,
+    expiresAt,
   };
+}
+
+function sameInviteIdentity(a: RoomInviteItem, b: Pick<RoomInviteItem, 'id' | 'roomId' | 'roomCode'>): boolean {
+  if (a.id === b.id) return true;
+  if (a.roomId && b.roomId && a.roomId === b.roomId) return true;
+  if (a.roomCode && b.roomCode && a.roomCode.toUpperCase() === b.roomCode.toUpperCase()) return true;
+  return false;
 }
 
 export const SocialProvider: React.FC<SocialProviderProps> = ({
@@ -284,12 +325,20 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
   const [typingUsers, setTypingUsers] = useState<Array<{ userId: string; userName: string }>>([]);
   const [notifications, setNotifications] = useState<SocialNotification[]>([]);
   const [invites, setInvites] = useState<RoomInviteItem[]>([]);
+  const [activeIncomingInviteAlert, setActiveIncomingInviteAlert] =
+    useState<RoomInviteItem | null>(null);
   const [toastText, setToastText] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const userIdRef = useRef<string | null>(user?.id ?? null);
   userIdRef.current = user?.id ?? null;
+  const invitesRef = useRef<RoomInviteItem[]>([]);
+  invitesRef.current = invites;
+  const onEnterInvitedRoomRef = useRef(onEnterInvitedRoom);
+  onEnterInvitedRoomRef.current = onEnterInvitedRoom;
+  const redirectedRoomsRef = useRef<Set<string>>(new Set());
   const chatChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+  const roomInvitesChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
   const presenceChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
   const presencePayloadRef = useRef<SupabasePresenceEntry | null>(null);
   const presenceInitialSyncDoneRef = useRef(false);
@@ -304,12 +353,201 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToastText(null);
-    }, 4000);
+    }, 4500);
   }, []);
 
   const clearToast = useCallback(() => {
     setToastText(null);
   }, []);
+
+  const dismissIncomingInviteAlert = useCallback(() => {
+    setActiveIncomingInviteAlert(null);
+  }, []);
+
+  const redirectToInvitedRoomOnce = useCallback((invite: RoomInviteItem) => {
+    const key = (invite.roomCode || invite.roomId || invite.id || '').trim().toUpperCase();
+    if (!key) {
+      onEnterInvitedRoomRef.current(invite.gameType, invite);
+      return;
+    }
+    if (redirectedRoomsRef.current.has(key)) return;
+    redirectedRoomsRef.current.add(key);
+    window.setTimeout(() => {
+      redirectedRoomsRef.current.delete(key);
+    }, 15_000);
+    onEnterInvitedRoomRef.current(invite.gameType, {
+      ...invite,
+      roomCode: invite.roomCode || key,
+      roomId: invite.roomId || invite.id,
+      status: 'accepted',
+      roomStatus: 'active',
+    });
+  }, []);
+
+  const enterInvitedRoomDirect = useCallback((invite: RoomInviteItem) => {
+    const code = (invite.roomCode || invite.roomId || invite.id || '').trim().toUpperCase();
+    onEnterInvitedRoomRef.current(invite.gameType, {
+      ...invite,
+      roomCode: code || invite.roomCode,
+      roomId: invite.roomId || invite.id,
+    });
+  }, []);
+
+  const upsertInviteAndNotify = useCallback(
+    (incoming: RoomInviteItem, options?: { triggerAlert?: boolean }) => {
+      const uid = userIdRef.current;
+      const normalized: RoomInviteItem = {
+        ...incoming,
+        direction: uid && incoming.fromUserId === uid ? 'outgoing' : 'incoming',
+        roomId: incoming.roomId || incoming.id,
+        roomCode: incoming.roomCode ? incoming.roomCode.toUpperCase() : incoming.roomCode,
+        expiresAt:
+          incoming.expiresAt ||
+          new Date((Date.parse(incoming.createdAt) || Date.now()) + INVITE_TTL_MS).toISOString(),
+      };
+
+      setInvites((prev) => {
+        const idx = prev.findIndex((x) => sameInviteIdentity(x, normalized));
+        if (idx >= 0) {
+          const existing = prev[idx];
+          const nextItem: RoomInviteItem = {
+            ...existing,
+            ...normalized,
+            roomCode: normalized.roomCode || existing.roomCode,
+            roomId: normalized.roomId || existing.roomId,
+            expiresAt: normalized.expiresAt || existing.expiresAt,
+          };
+          const copy = [...prev];
+          copy[idx] = nextItem;
+          return copy;
+        }
+        return [normalized, ...prev].slice(0, 40);
+      });
+
+      if (
+        normalized.direction === 'incoming' &&
+        normalized.status === 'pending' &&
+        !isInviteExpired(normalized.expiresAt)
+      ) {
+        setNotifications((prev) => {
+          if (prev.some((n) => n.inviteId === normalized.id)) return prev;
+          return [
+            {
+              id: `notif-inv-${normalized.id}`,
+              kind: 'invite',
+              fromUserId: normalized.fromUserId,
+              fromUserName: normalized.fromUserName,
+              fromCountryFlag: normalized.fromCountryFlag,
+              fromLang: normalized.fromLang,
+              gameType: normalized.gameType,
+              inviteId: normalized.id,
+              createdAt: normalized.createdAt,
+              read: false,
+            },
+            ...prev.slice(0, 29),
+          ];
+        });
+
+        if (options?.triggerAlert !== false) {
+          setActiveIncomingInviteAlert(normalized);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleInviteAcceptedEvent = useCallback(
+    (payload: {
+      inviteId?: string;
+      roomId?: string;
+      roomCode?: string;
+      gameType?: OnlineGameType;
+      fromUserId?: string;
+      toUserId?: string;
+      toUserName?: string;
+    }) => {
+      const uid = userIdRef.current;
+      const matchedExisting = invitesRef.current.find(
+        (inv) =>
+          (payload.inviteId && inv.id === payload.inviteId) ||
+          (payload.roomId && (inv.roomId === payload.roomId || inv.id === payload.roomId)) ||
+          (payload.roomCode &&
+            inv.roomCode &&
+            inv.roomCode.toUpperCase() === payload.roomCode.toUpperCase()),
+      );
+
+      setInvites((prev) =>
+        prev.map((inv) => {
+          const isMatch =
+            (payload.inviteId && inv.id === payload.inviteId) ||
+            (payload.roomId && (inv.roomId === payload.roomId || inv.id === payload.roomId)) ||
+            (payload.roomCode &&
+              inv.roomCode &&
+              inv.roomCode.toUpperCase() === payload.roomCode.toUpperCase());
+          if (!isMatch) return inv;
+          return {
+            ...inv,
+            roomCode: payload.roomCode ? payload.roomCode.toUpperCase() : inv.roomCode,
+            roomId: payload.roomId || inv.roomId,
+            status: 'accepted',
+            roomStatus: 'active',
+          };
+        }),
+      );
+
+      setActiveIncomingInviteAlert((curr) => {
+        if (!curr) return null;
+        if (
+          (payload.inviteId && curr.id === payload.inviteId) ||
+          (payload.roomId && (curr.roomId === payload.roomId || curr.id === payload.roomId)) ||
+          (payload.roomCode &&
+            curr.roomCode &&
+            curr.roomCode.toUpperCase() === payload.roomCode.toUpperCase())
+        ) {
+          return null;
+        }
+        return curr;
+      });
+
+      const hostId = payload.fromUserId || matchedExisting?.fromUserId;
+      const roomCode = (payload.roomCode || matchedExisting?.roomCode || payload.roomId || '').toUpperCase();
+      const gameType = payload.gameType || matchedExisting?.gameType;
+
+      // Auto-redirect the HOST (sender) into the EXACT SAME room as soon as the guest accepts!
+      if (uid && hostId && hostId === uid && roomCode && gameType) {
+        const guestName = payload.toUserName || matchedExisting?.toUserName || 'Oponente';
+        showToast(`${guestName} aceitou o convite! Entrando na sala #${roomCode}...`);
+        const resolvedInvite: RoomInviteItem = matchedExisting
+          ? {
+              ...matchedExisting,
+              roomCode,
+              roomId: payload.roomId || matchedExisting.roomId,
+              status: 'accepted',
+              roomStatus: 'active',
+            }
+          : {
+              id: payload.inviteId || payload.roomId || roomCode,
+              roomId: payload.roomId || payload.inviteId || roomCode,
+              roomCode,
+              direction: 'outgoing',
+              fromUserId: uid,
+              fromUserName: user?.name || 'Jogador',
+              fromCountryFlag: getLangMeta(lang).flag,
+              fromLang: lang,
+              toUserId: payload.toUserId || '',
+              toUserName: guestName,
+              toCountryFlag: '🌎',
+              toLang: 'pt',
+              gameType,
+              status: 'accepted',
+              roomStatus: 'active',
+              createdAt: new Date().toISOString(),
+            };
+        redirectToInvitedRoomOnce(resolvedInvite);
+      }
+    },
+    [lang, redirectToInvitedRoomOnce, showToast, user?.name],
+  );
 
   const setUserTyping = useCallback((userId: string, userName: string, isTyping: boolean) => {
     const existingTimer = typingTimeoutsRef.current.get(userId);
@@ -678,7 +916,13 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
             invites?: ServerInvitePayload[];
             invite?: ServerInvitePayload;
             inviteId?: string;
-            status?: 'pending' | 'accepted' | 'declined';
+            roomId?: string;
+            roomCode?: string;
+            gameType?: OnlineGameType;
+            fromUserId?: string;
+            toUserId?: string;
+            toUserName?: string;
+            status?: 'pending' | 'accepted' | 'declined' | 'expired';
             balanceCents?: number;
             withdrawBalanceCents?: number;
             isDepositApproved?: boolean;
@@ -756,49 +1000,57 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
 
           if (data.type === 'invites:sync' && Array.isArray(data.invites)) {
             const mapped = data.invites.map((inv) => mapServerInvite(inv, user?.id ?? null));
-            setInvites(mapped);
+            for (const item of mapped) {
+              upsertInviteAndNotify(item, { triggerAlert: false });
+            }
             return;
           }
 
           if (data.type === 'invite:received' && data.invite) {
             const item = mapServerInvite(data.invite, user?.id ?? null);
-            setInvites((prev) => {
-              if (prev.some((x) => x.id === item.id)) return prev;
-              return [item, ...prev];
-            });
-            setNotifications((prev) => [
-              {
-                id: `notif-inv-${item.id}`,
-                kind: 'invite',
-                fromUserId: item.fromUserId,
-                fromUserName: item.fromUserName,
-                fromCountryFlag: item.fromCountryFlag,
-                fromLang: item.fromLang,
-                gameType: item.gameType,
-                inviteId: item.id,
-                createdAt: item.createdAt,
-                read: false,
-              },
-              ...prev.slice(0, 29),
-            ]);
+            upsertInviteAndNotify(item, { triggerAlert: true });
             return;
           }
 
           if (data.type === 'invite:sent' && data.invite) {
             const item = mapServerInvite(data.invite, user?.id ?? null);
-            setInvites((prev) => {
-              if (prev.some((x) => x.id === item.id)) return prev;
-              return [item, ...prev];
-            });
+            upsertInviteAndNotify(item, { triggerAlert: false });
             return;
           }
 
           if (data.type === 'invite:updated' && data.inviteId && data.status) {
-            setInvites((prev) =>
-              prev.map((inv) =>
-                inv.id === data.inviteId ? { ...inv, status: data.status! } : inv,
-              ),
-            );
+            if (data.status === 'accepted') {
+              handleInviteAcceptedEvent({
+                inviteId: data.inviteId,
+                roomId: data.roomId,
+                roomCode: data.roomCode,
+                gameType: data.gameType,
+                fromUserId: data.fromUserId,
+                toUserId: data.toUserId,
+                toUserName: data.toUserName,
+              });
+            } else {
+              const nextStatus = data.status;
+              setInvites((prev) =>
+                prev.map((inv) =>
+                  inv.id === data.inviteId
+                    ? {
+                        ...inv,
+                        status: nextStatus,
+                        roomStatus:
+                          nextStatus === 'declined'
+                            ? 'declined'
+                            : nextStatus === 'expired'
+                              ? 'expired'
+                              : inv.roomStatus,
+                      }
+                    : inv,
+                ),
+              );
+              setActiveIncomingInviteAlert((curr) =>
+                curr && curr.id === data.inviteId ? null : curr,
+              );
+            }
             return;
           }
 
@@ -986,8 +1238,183 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
     [user, onRequireLogin, refreshChatMessages, sendTyping],
   );
 
+  // Supabase Realtime channel for room invites (`salas_convite` postgres_changes + broadcast)
+  useEffect(() => {
+    const uid = user?.id;
+    if (!isSupabaseConfigured || !uid) return;
+
+    let cancelled = false;
+
+    void fetchUserRoomInvitesFromSupabase(uid).then((rows) => {
+      if (cancelled || rows.length === 0) return;
+      for (const item of rows) {
+        upsertInviteAndNotify(item, { triggerAlert: false });
+      }
+      const freshIncoming = rows.find(
+        (r) => r.direction === 'incoming' && r.status === 'pending' && !isInviteExpired(r.expiresAt),
+      );
+      if (freshIncoming) {
+        setActiveIncomingInviteAlert((curr) => curr || freshIncoming);
+      }
+    });
+
+    const channel = supabase
+      .channel(INVITE_REALTIME_CHANNEL, {
+        config: {
+          broadcast: { self: false },
+        },
+      })
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: INVITE_ROOMS_TABLE,
+        },
+        (payload) => {
+          const row = payload.new as SupabaseRoomInviteRow | undefined;
+          if (!row) return;
+          const currentUid = userIdRef.current;
+          if (!currentUid || (row.guest_id !== currentUid && row.host_id !== currentUid)) return;
+          const mapped = mapSupabaseRoomRowToInvite(row, currentUid);
+          if (mapped) {
+            upsertInviteAndNotify(mapped, { triggerAlert: mapped.direction === 'incoming' });
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: INVITE_ROOMS_TABLE,
+        },
+        (payload) => {
+          const row = payload.new as SupabaseRoomInviteRow | undefined;
+          if (!row) return;
+          const currentUid = userIdRef.current;
+          if (!currentUid || (row.guest_id !== currentUid && row.host_id !== currentUid)) return;
+
+          if (row.status === 'active') {
+            handleInviteAcceptedEvent({
+              inviteId: row.id,
+              roomId: row.id,
+              roomCode: row.room_code,
+              gameType: row.game_type as OnlineGameType,
+              fromUserId: row.host_id,
+              toUserId: row.guest_id,
+              toUserName: row.guest_name,
+            });
+            return;
+          }
+
+          const mapped = mapSupabaseRoomRowToInvite(row, currentUid);
+          if (mapped) {
+            upsertInviteAndNotify(mapped, { triggerAlert: false });
+            if (mapped.status === 'declined' || mapped.status === 'expired') {
+              setActiveIncomingInviteAlert((curr) =>
+                curr && sameInviteIdentity(curr, mapped) ? null : curr,
+              );
+            }
+          }
+        },
+      )
+      .on('broadcast', { event: 'room-invite:created' }, ({ payload }) => {
+        const incoming = payload as RoomInviteItem | undefined;
+        const currentUid = userIdRef.current;
+        if (!incoming || !currentUid) return;
+        if (incoming.toUserId !== currentUid && incoming.fromUserId !== currentUid) return;
+        upsertInviteAndNotify(incoming, { triggerAlert: incoming.toUserId === currentUid });
+      })
+      .on('broadcast', { event: 'room-invite:accepted' }, ({ payload }) => {
+        const data = payload as
+          | {
+              inviteId?: string;
+              roomId?: string;
+              roomCode?: string;
+              gameType?: OnlineGameType;
+              fromUserId?: string;
+              toUserId?: string;
+              toUserName?: string;
+            }
+          | undefined;
+        const currentUid = userIdRef.current;
+        if (!data || !currentUid) return;
+        if (data.fromUserId !== currentUid && data.toUserId !== currentUid) return;
+        handleInviteAcceptedEvent(data);
+      })
+      .on('broadcast', { event: 'room-invite:declined' }, ({ payload }) => {
+        const data = payload as
+          | { inviteId?: string; roomId?: string; roomCode?: string; fromUserId?: string; toUserName?: string }
+          | undefined;
+        if (!data) return;
+        setInvites((prev) =>
+          prev.map((inv) =>
+            (data.inviteId && inv.id === data.inviteId) ||
+            (data.roomCode && inv.roomCode === data.roomCode)
+              ? { ...inv, status: 'declined', roomStatus: 'declined' }
+              : inv,
+          ),
+        );
+        setActiveIncomingInviteAlert((curr) =>
+          curr &&
+          ((data.inviteId && curr.id === data.inviteId) ||
+            (data.roomCode && curr.roomCode === data.roomCode))
+            ? null
+            : curr,
+        );
+        if (data.fromUserId && data.fromUserId === userIdRef.current) {
+          showToast(`${data.toUserName || 'O jogador'} recusou o convite.`);
+        }
+      })
+      .subscribe();
+
+    roomInvitesChannelRef.current = channel;
+
+    return () => {
+      cancelled = true;
+      roomInvitesChannelRef.current = null;
+      void supabase.removeChannel(channel);
+    };
+  }, [user?.id, upsertInviteAndNotify, handleInviteAcceptedEvent, showToast]);
+
+  // 60-second expiry watcher: only expires pending invites after full 60s TTL
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const nowMs = Date.now();
+      const expiredIds: string[] = [];
+
+      setInvites((prev) => {
+        let changed = false;
+        const next = prev.map((inv) => {
+          if (inv.status === 'pending' && inv.expiresAt && isInviteExpired(inv.expiresAt, nowMs)) {
+            changed = true;
+            expiredIds.push(inv.roomId || inv.id);
+            return { ...inv, status: 'expired' as const, roomStatus: 'expired' as const };
+          }
+          return inv;
+        });
+        return changed ? next : prev;
+      });
+
+      setActiveIncomingInviteAlert((curr) => {
+        if (!curr) return null;
+        if (curr.status !== 'pending' || (curr.expiresAt && isInviteExpired(curr.expiresAt, nowMs))) {
+          return null;
+        }
+        return curr;
+      });
+
+      for (const roomId of expiredIds) {
+        void updateSupabaseInvitedRoomStatus(roomId, 'expired');
+      }
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, []);
+
   const sendRoomInvite = useCallback(
-    (
+    async (
       target: {
         id: string;
         name: string;
@@ -996,22 +1423,55 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
         avatarUrl?: string;
       },
       gameType: OnlineGameType,
-      roomCode?: string,
-    ) => {
+      preferredRoomCode?: string,
+    ): Promise<RoomInviteItem | null> => {
       if (!token || !user) {
         onRequireLogin();
-        return;
+        return null;
       }
-      if (target.id === user.id) return;
+      if (target.id === user.id) return null;
 
+      // 1. Create active room in Supabase with status = 'waiting', unique roomId/roomCode, and 60s TTL
+      const created = await createSupabaseInvitedRoom({
+        hostUser: {
+          id: user.id,
+          name: user.name || 'Jogador',
+          lang,
+          avatarUrl: user.avatarUrl || undefined,
+        },
+        targetUser: target,
+        gameType,
+        preferredRoomCode,
+      });
+
+      const invite = created.invite;
+      const roomCode = invite.roomCode || invite.id;
+
+      // Save in local state immediately so it appears in "Convites" -> "Enviados" with 60s timer
+      upsertInviteAndNotify(invite, { triggerAlert: false });
+
+      // 2. Deliver invite in real time via Supabase Realtime Broadcast to target player
+      if (roomInvitesChannelRef.current) {
+        void roomInvitesChannelRef.current.send({
+          type: 'broadcast',
+          event: 'room-invite:created',
+          payload: invite,
+        });
+      }
+
+      // Secondary WS delivery for instant sync with server memory
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(
           JSON.stringify({
             type: 'invite:send',
             token,
+            id: invite.id,
+            roomId: invite.roomId,
+            roomCode,
+            expiresAt: invite.expiresAt,
             targetUserId: target.id,
+            targetUserName: target.name,
             gameType,
-            ...(roomCode ? { roomCode } : {}),
           }),
         );
       }
@@ -1027,51 +1487,171 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
       });
 
       showToast(
-        t('notif.inviteSentFeedback', {
-          game: gameLabel,
-          name: target.name,
-        }),
+        `Sala #${roomCode} criada! Convite de ${gameLabel} enviado para ${target.name} (válido por 60s).`,
       );
+      return invite;
     },
-    [token, user, lang, onRequireLogin, showToast, t],
+    [token, user, lang, onRequireLogin, upsertInviteAndNotify, showToast],
   );
 
   const acceptRoomInvite = useCallback(
-    (inviteId: string) => {
-      let matched: RoomInviteItem | null = null;
+    async (inviteId: string): Promise<void> => {
+      if (!user) {
+        onRequireLogin();
+        return;
+      }
+
+      const currentInvite =
+        invitesRef.current.find((inv) => inv.id === inviteId || inv.roomId === inviteId) ||
+        (activeIncomingInviteAlert &&
+        (activeIncomingInviteAlert.id === inviteId || activeIncomingInviteAlert.roomId === inviteId)
+          ? activeIncomingInviteAlert
+          : null);
+
+      if (!currentInvite) return;
+
+      if (currentInvite.status === 'expired' || isInviteExpired(currentInvite.expiresAt)) {
+        setInvites((prev) =>
+          prev.map((inv) =>
+            sameInviteIdentity(inv, currentInvite)
+              ? { ...inv, status: 'expired', roomStatus: 'expired' }
+              : inv,
+          ),
+        );
+        setActiveIncomingInviteAlert((curr) =>
+          curr && sameInviteIdentity(curr, currentInvite) ? null : curr,
+        );
+        void updateSupabaseInvitedRoomStatus(currentInvite.roomId || currentInvite.id, 'expired');
+        showToast('Este convite expirou após 60 segundos. Solicite um novo convite.');
+        return;
+      }
+
+      // 3. Update room in Supabase: add invited player as player2_id & change status to 'active'
+      const result = await acceptSupabaseInvitedRoom({
+        invite: currentInvite,
+        guestUserId: user.id,
+      });
+
+      if (!result.ok) {
+        if (result.expired) {
+          setInvites((prev) =>
+            prev.map((inv) =>
+              sameInviteIdentity(inv, currentInvite)
+                ? { ...inv, status: 'expired', roomStatus: 'expired' }
+                : inv,
+            ),
+          );
+          setActiveIncomingInviteAlert((curr) =>
+            curr && sameInviteIdentity(curr, currentInvite) ? null : curr,
+          );
+        }
+        showToast(result.error || 'Não foi possível aceitar este convite.');
+        return;
+      }
+
+      const acceptedInvite: RoomInviteItem = {
+        ...currentInvite,
+        roomId: result.roomId,
+        roomCode: result.roomCode,
+        status: 'accepted',
+        roomStatus: 'active',
+      };
+
       setInvites((prev) =>
-        prev.map((inv) => {
-          if (inv.id === inviteId) {
-            matched = { ...inv, status: 'accepted' };
-            return matched;
-          }
-          return inv;
-        }),
+        prev.map((inv) => (sameInviteIdentity(inv, acceptedInvite) ? acceptedInvite : inv)),
+      );
+      setActiveIncomingInviteAlert((curr) =>
+        curr && sameInviteIdentity(curr, acceptedInvite) ? null : curr,
       );
       setNotifications((prev) =>
-        prev.map((n) => (n.inviteId === inviteId ? { ...n, read: true } : n)),
+        prev.map((n) => (n.inviteId === currentInvite.id ? { ...n, read: true } : n)),
       );
+
+      // Notify HOST in real time via Supabase Realtime Broadcast so BOTH players redirect to the same room!
+      if (roomInvitesChannelRef.current) {
+        void roomInvitesChannelRef.current.send({
+          type: 'broadcast',
+          event: 'room-invite:accepted',
+          payload: {
+            inviteId: acceptedInvite.id,
+            roomId: acceptedInvite.roomId,
+            roomCode: acceptedInvite.roomCode,
+            gameType: acceptedInvite.gameType,
+            fromUserId: acceptedInvite.fromUserId,
+            toUserId: user.id,
+            toUserName: user.name || acceptedInvite.toUserName,
+          },
+        });
+      }
+
+      // Secondary WS notification for the host
       if (token && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(
-          JSON.stringify({ type: 'invite:respond', token, inviteId, action: 'accept' }),
+          JSON.stringify({
+            type: 'invite:respond',
+            token,
+            inviteId: acceptedInvite.id,
+            roomId: acceptedInvite.roomId,
+            roomCode: acceptedInvite.roomCode,
+            gameType: acceptedInvite.gameType,
+            fromUserId: acceptedInvite.fromUserId,
+            action: 'accept',
+          }),
         );
       }
-      if (matched) {
-        showToast(t('notif.acceptedFeedback'));
-        onEnterInvitedRoom((matched as RoomInviteItem).gameType, matched as RoomInviteItem);
-      }
+
+      showToast(`Convite aceito! Entrando na sala #${acceptedInvite.roomCode}...`);
+      redirectToInvitedRoomOnce(acceptedInvite);
     },
-    [token, onEnterInvitedRoom, showToast, t],
+    [
+      user,
+      token,
+      activeIncomingInviteAlert,
+      onRequireLogin,
+      redirectToInvitedRoomOnce,
+      showToast,
+    ],
   );
 
   const declineRoomInvite = useCallback(
     (inviteId: string) => {
+      const currentInvite =
+        invitesRef.current.find((inv) => inv.id === inviteId || inv.roomId === inviteId) ||
+        (activeIncomingInviteAlert && activeIncomingInviteAlert.id === inviteId
+          ? activeIncomingInviteAlert
+          : null);
+
       setInvites((prev) =>
-        prev.map((inv) => (inv.id === inviteId ? { ...inv, status: 'declined' } : inv)),
+        prev.map((inv) =>
+          inv.id === inviteId || inv.roomId === inviteId
+            ? { ...inv, status: 'declined', roomStatus: 'declined' }
+            : inv,
+        ),
+      );
+      setActiveIncomingInviteAlert((curr) =>
+        curr && (curr.id === inviteId || curr.roomId === inviteId) ? null : curr,
       );
       setNotifications((prev) =>
         prev.map((n) => (n.inviteId === inviteId ? { ...n, read: true } : n)),
       );
+
+      if (currentInvite) {
+        void updateSupabaseInvitedRoomStatus(currentInvite.roomId || currentInvite.id, 'declined');
+        if (roomInvitesChannelRef.current) {
+          void roomInvitesChannelRef.current.send({
+            type: 'broadcast',
+            event: 'room-invite:declined',
+            payload: {
+              inviteId: currentInvite.id,
+              roomId: currentInvite.roomId,
+              roomCode: currentInvite.roomCode,
+              fromUserId: currentInvite.fromUserId,
+              toUserName: user?.name || currentInvite.toUserName,
+            },
+          });
+        }
+      }
+
       if (token && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(
           JSON.stringify({ type: 'invite:respond', token, inviteId, action: 'decline' }),
@@ -1079,13 +1659,13 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
       }
       showToast(t('notif.declinedFeedback'));
     },
-    [token, showToast, t],
+    [token, user?.name, activeIncomingInviteAlert, showToast, t],
   );
 
   const inviteBack = useCallback(
     (invite: RoomInviteItem, gameType: OnlineGameType) => {
       const targetIsSender = invite.direction === 'incoming';
-      sendRoomInvite(
+      void sendRoomInvite(
         {
           id: targetIsSender ? invite.fromUserId : invite.toUserId,
           name: targetIsSender ? invite.fromUserName : invite.toUserName,
@@ -1113,7 +1693,10 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
   );
 
   const pendingIncomingInvitesCount = useMemo(
-    () => invites.filter((i) => i.direction === 'incoming' && i.status === 'pending').length,
+    () =>
+      invites.filter(
+        (i) => i.direction === 'incoming' && i.status === 'pending' && !isInviteExpired(i.expiresAt),
+      ).length,
     [invites],
   );
 
@@ -1130,6 +1713,9 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
       unreadCount,
       invites,
       pendingIncomingInvitesCount,
+      activeIncomingInviteAlert,
+      dismissIncomingInviteAlert,
+      enterInvitedRoomDirect,
       wsConnected,
       chatConnected,
       chatLoading,
@@ -1154,6 +1740,9 @@ export const SocialProvider: React.FC<SocialProviderProps> = ({
       unreadCount,
       invites,
       pendingIncomingInvitesCount,
+      activeIncomingInviteAlert,
+      dismissIncomingInviteAlert,
+      enterInvitedRoomDirect,
       wsConnected,
       chatConnected,
       chatLoading,

@@ -163,6 +163,7 @@ export interface SocialNotification {
 
 export interface RoomInviteItem {
   id: string;
+  roomId?: string;
   direction: 'incoming' | 'outgoing';
   fromUserId: string;
   fromUserName: string;
@@ -177,8 +178,10 @@ export interface RoomInviteItem {
   gameType: OnlineGameType;
   stakeCents?: number;
   roomCode?: string;
-  status: 'pending' | 'accepted' | 'declined';
+  status: 'pending' | 'accepted' | 'declined' | 'expired';
+  roomStatus?: 'waiting' | 'active' | 'declined' | 'expired';
   createdAt: string;
+  expiresAt?: string;
 }
 
 export type PaymentMethod = 'pix' | 'paypal';

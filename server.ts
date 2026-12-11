@@ -438,10 +438,11 @@ interface PlayInviteRecord {
   toUserId: string;
   toUserName: string;
   gameType: OnlineGameType;
-  status: 'pending' | 'accepted' | 'declined';
+  status: 'pending' | 'accepted' | 'declined' | 'expired';
   roomId?: string;
   roomCode?: string;
   createdAt: string;
+  expiresAt?: string;
 }
 
 interface PushSubscriptionRecord {
@@ -8538,9 +8539,15 @@ async function startServer() {
         const token = typeof msg.token === 'string' ? msg.token : undefined;
         const sender = await resolveUserFromBearerToken(token);
         if (!sender || getActiveBan(sender)) return;
-        const targetUserId = typeof msg.targetUserId === 'string' ? msg.targetUserId : '';
-        const target = store.users.find((u) => u.id === targetUserId && u.role === 'player');
-        if (!target || target.id === sender.id || getActiveBan(target)) return;
+        const targetUserId = typeof msg.targetUserId === 'string' ? msg.targetUserId.trim() : '';
+        if (!targetUserId || targetUserId === sender.id) return;
+        const targetInStore = store.users.find((u) => u.id === targetUserId && u.role === 'player');
+        if (targetInStore && getActiveBan(targetInStore)) return;
+        const targetName =
+          targetInStore?.name ||
+          (typeof msg.targetUserName === 'string' && msg.targetUserName.trim()
+            ? msg.targetUserName.trim().slice(0, 80)
+            : 'Jogador');
         const rawGame = typeof msg.gameType === 'string' ? msg.gameType : 'dama';
         const gameType: OnlineGameType =
           rawGame === 'velha' ||
@@ -8551,15 +8558,33 @@ async function startServer() {
           rawGame === 'truco'
             ? rawGame
             : 'dama';
+        const rawRoomCode = typeof msg.roomCode === 'string' ? msg.roomCode.trim().toUpperCase() : '';
+        const safeRoomCode = /^INV-[A-Z0-9]{6,16}$/.test(rawRoomCode)
+          ? rawRoomCode
+          : `INV-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+        const rawRoomId = typeof msg.roomId === 'string' && msg.roomId.trim() ? msg.roomId.trim() : '';
+        const rawInviteId = typeof msg.id === 'string' && msg.id.trim() ? msg.id.trim() : '';
+        const nowMs = Date.now();
+        const createdAt = new Date(nowMs).toISOString();
+        const parsedExpiresMs =
+          typeof msg.expiresAt === 'string' ? Date.parse(msg.expiresAt) : Number.NaN;
+        const expiresAt =
+          Number.isFinite(parsedExpiresMs) && parsedExpiresMs > nowMs
+            ? new Date(Math.min(parsedExpiresMs, nowMs + 60_000)).toISOString()
+            : new Date(nowMs + 60_000).toISOString();
+
         const inviteRec: PlayInviteRecord = {
-          id: `inv_${crypto.randomBytes(6).toString('hex')}`,
+          id: rawInviteId || rawRoomId || `inv_${crypto.randomBytes(6).toString('hex')}`,
+          roomId: rawRoomId || rawInviteId || safeRoomCode,
+          roomCode: safeRoomCode,
           fromUserId: sender.id,
           fromUserName: sender.name,
-          toUserId: target.id,
-          toUserName: target.name,
+          toUserId: targetUserId,
+          toUserName: targetName,
           gameType,
           status: 'pending',
-          createdAt: new Date().toISOString(),
+          createdAt,
+          expiresAt,
         };
         store.playInvites.unshift(inviteRec);
         if (store.playInvites.length > 200) store.playInvites.length = 200;
@@ -8568,9 +8593,9 @@ async function startServer() {
         const invitePayload = {
           ...inviteRec,
           fromLang: normalizeLangCode(sender.preferredLanguage),
-          toLang: normalizeLangCode(target.preferredLanguage),
+          toLang: normalizeLangCode(targetInStore?.preferredLanguage || 'pt'),
         };
-        sendToUserSockets(target.id, { type: 'invite:received', invite: invitePayload });
+        sendToUserSockets(targetUserId, { type: 'invite:received', invite: invitePayload });
         ws.send(JSON.stringify({ type: 'invite:sent', invite: invitePayload }));
         return;
       }
@@ -8579,16 +8604,72 @@ async function startServer() {
         const token = typeof msg.token === 'string' ? msg.token : undefined;
         const responder = await resolveUserFromBearerToken(token);
         if (!responder || getActiveBan(responder)) return;
-        const inviteId = typeof msg.inviteId === 'string' ? msg.inviteId : '';
+        const inviteId = typeof msg.inviteId === 'string' ? msg.inviteId.trim() : '';
         const action = msg.action === 'accept' ? 'accepted' : 'declined';
         const rec = store.playInvites.find(
-          (i) => i.id === inviteId && i.toUserId === responder.id,
+          (i) => (i.id === inviteId || i.roomId === inviteId) && i.toUserId === responder.id,
         );
-        if (!rec) return;
-        rec.status = action;
-        persistStore(store);
-        sendToUserSockets(rec.fromUserId, { type: 'invite:updated', inviteId: rec.id, status: action });
-        sendToUserSockets(responder.id, { type: 'invite:updated', inviteId: rec.id, status: action });
+
+        if (rec) {
+          const isExpired =
+            rec.expiresAt && Number.isFinite(Date.parse(rec.expiresAt)) && Date.now() >= Date.parse(rec.expiresAt);
+          if (action === 'accepted' && isExpired) {
+            rec.status = 'expired';
+            persistStore(store);
+            const expiredPayload = {
+              type: 'invite:updated',
+              inviteId: rec.id,
+              roomId: rec.roomId,
+              roomCode: rec.roomCode,
+              gameType: rec.gameType,
+              fromUserId: rec.fromUserId,
+              toUserId: rec.toUserId,
+              toUserName: responder.name,
+              status: 'expired',
+            };
+            sendToUserSockets(rec.fromUserId, expiredPayload);
+            sendToUserSockets(responder.id, expiredPayload);
+            return;
+          }
+
+          rec.status = action;
+          persistStore(store);
+          const updatePayload = {
+            type: 'invite:updated',
+            inviteId: rec.id,
+            roomId: rec.roomId || rec.id,
+            roomCode: rec.roomCode,
+            gameType: rec.gameType,
+            fromUserId: rec.fromUserId,
+            toUserId: rec.toUserId,
+            toUserName: responder.name,
+            status: action,
+          };
+          sendToUserSockets(rec.fromUserId, updatePayload);
+          sendToUserSockets(responder.id, updatePayload);
+          return;
+        }
+
+        // Fallback if invite was created via Supabase Realtime directly without hitting WS memory
+        const fallbackFromUserId = typeof msg.fromUserId === 'string' ? msg.fromUserId.trim() : '';
+        const fallbackRoomCode =
+          typeof msg.roomCode === 'string' ? msg.roomCode.trim().toUpperCase() : '';
+        const fallbackGameType = typeof msg.gameType === 'string' ? msg.gameType : undefined;
+        if (fallbackFromUserId && fallbackRoomCode && /^INV-[A-Z0-9]{6,16}$/.test(fallbackRoomCode)) {
+          const updatePayload = {
+            type: 'invite:updated',
+            inviteId: inviteId || fallbackRoomCode,
+            roomId: typeof msg.roomId === 'string' ? msg.roomId : inviteId || fallbackRoomCode,
+            roomCode: fallbackRoomCode,
+            gameType: fallbackGameType,
+            fromUserId: fallbackFromUserId,
+            toUserId: responder.id,
+            toUserName: responder.name,
+            status: action,
+          };
+          sendToUserSockets(fallbackFromUserId, updatePayload);
+          sendToUserSockets(responder.id, updatePayload);
+        }
         return;
       }
 
@@ -8947,15 +9028,200 @@ async function startServer() {
         }
 
         const code = typeof msg.code === 'string' ? msg.code.trim() : '';
+        const upperCode = code.toUpperCase();
         const gameType = typeof msg.gameType === 'string' ? msg.gameType : undefined;
         const room = Array.from(rooms.values()).find(
           (r) =>
-            (r.code === code || r.id === code) &&
+            (r.code.toUpperCase() === upperCode || r.id.toUpperCase() === upperCode) &&
             r.mode === 'online' &&
             r.status === 'waiting' &&
             (!gameType || r.gameType === gameType),
         );
         if (!room) {
+          // Check if user is re-entering an already active invited room
+          const activeInvitedRoom = /^INV-[A-Z0-9]{6,16}$/.test(upperCode)
+            ? Array.from(rooms.values()).find(
+                (r) =>
+                  (r.code.toUpperCase() === upperCode || r.id.toUpperCase() === upperCode) &&
+                  r.status === 'playing' &&
+                  (r.p1UserId === user.id || r.p2UserId === user.id),
+              )
+            : undefined;
+          if (activeInvitedRoom) {
+            const slot: 1 | 2 = activeInvitedRoom.p1UserId === user.id ? 1 : 2;
+            registerSocketUser(user.id);
+            activeInvitedRoom.sockets.set(slot, ws);
+            attachedRoomId = activeInvitedRoom.id;
+            attachedSlot = slot;
+            ws.send(
+              JSON.stringify({
+                type: 'room:joined',
+                slot,
+                room: serializeRoom(activeInvitedRoom, slot),
+                serverNow: Date.now(),
+                userBalanceCents: user.balanceCents,
+              }),
+            );
+            return;
+          }
+
+          // Auto-bootstrap shared invited room (`INV-...`) for the first arriving player
+          // so the second player redirected moments later joins slot 2 on the exact same board!
+          const validInvitedGameType =
+            gameType === 'velha' ||
+            gameType === 'xadrez' ||
+            gameType === 'dama' ||
+            gameType === 'corrida' ||
+            gameType === 'downhill' ||
+            gameType === 'domino' ||
+            gameType === 'truco'
+              ? gameType
+              : null;
+
+          if (/^INV-[A-Z0-9]{6,16}$/.test(upperCode) && validInvitedGameType) {
+            const p1PaidViaRpc = validInvitedGameType === 'dama' && msg.rpcStakePaid === true;
+            const requestedRpcStake = Number(msg.rpcStakeCents);
+            const defaultInvitedStake =
+              user.currency === 'USD'
+                ? Math.max(GLOBAL_MIN_STAKE_BRL_CENTS, usdCentsToBrlCents(GLOBAL_MIN_STAKE_USD_CENTS))
+                : GLOBAL_MIN_STAKE_BRL_CENTS;
+            const invitedStakeCents =
+              p1PaidViaRpc && Number.isInteger(requestedRpcStake) && requestedRpcStake >= GLOBAL_MIN_STAKE_BRL_CENTS
+                ? requestedRpcStake
+                : defaultInvitedStake;
+
+            if (p1PaidViaRpc) {
+              const liveAfterRpc = await getSupabaseSaldoFichasCents(user.id, user.email);
+              const rpcCents =
+                typeof msg.rpcNewBalanceCents === 'number' && Number.isFinite(msg.rpcNewBalanceCents)
+                  ? Math.max(0, Math.round(msg.rpcNewBalanceCents))
+                  : null;
+              if (liveAfterRpc !== null) {
+                user.balanceCents = liveAfterRpc;
+                user.withdrawBalanceCents = liveAfterRpc;
+              } else if (rpcCents !== null) {
+                user.balanceCents = rpcCents;
+                user.withdrawBalanceCents = rpcCents;
+              }
+              persistStore(store);
+            } else {
+              const stakeCheck = await syncAndVerifyStakeInSupabase(user, invitedStakeCents);
+              if (!stakeCheck.ok) {
+                const gLabel = gameLabel(validInvitedGameType);
+                ws.send(
+                  JSON.stringify({
+                    type: 'room:error',
+                    code: 'INSUFFICIENT_BALANCE',
+                    error: `Saldo insuficiente para entrar na sala convidada de ${gLabel} (${formatMoneyServer(invitedStakeCents, user.currency)}). Recarregue sua carteira.`,
+                  }),
+                );
+                return;
+              }
+            }
+
+            if (typeof msg.lang === 'string') {
+              user.preferredLanguage = normalizeLangCode(msg.lang);
+            }
+            registerSocketUser(user.id);
+            leaveCurrentRoom();
+
+            const nowIso = new Date().toISOString();
+            const invitedRoom: GameRoom = {
+              id: upperCode,
+              code: upperCode,
+              gameType: validInvitedGameType,
+              mode: 'online',
+              stakeCents: invitedStakeCents,
+              payoutCents: computePayoutCents(invitedStakeCents, 2),
+              status: 'waiting',
+              winnerSlot: null,
+              settled: false,
+              createdAt: nowIso,
+              p1UserId: user.id,
+              p1Name: user.name,
+              p2UserId: null,
+              p2Name: null,
+              sockets: new Map([[1, ws]]),
+              decisionSecondsLeft:
+                validInvitedGameType === 'domino' || validInvitedGameType === 'truco' ? 25 : 15,
+              timeoutsP1: 0,
+              timeoutsP2: 0,
+              lastTurnTickAt: Date.now(),
+              goodMoveEvent: null,
+              timeoutNotice: null,
+              drawOfferFromSlot: null,
+              p1RpcStakePaid: p1PaidViaRpc,
+              rpcBetHandled: p1PaidViaRpc,
+              dama:
+                validInvitedGameType === 'dama'
+                  ? {
+                      board: createInitialDamaBoard(),
+                      turn: 1,
+                      mustContinueFrom: null,
+                      redCount: 12,
+                      blackCount: 12,
+                      winnerSlot: null,
+                      winReason: null,
+                    }
+                  : undefined,
+              velha:
+                validInvitedGameType === 'velha'
+                  ? createInitialVelhaState(user.id, null, false)
+                  : undefined,
+              xadrez: validInvitedGameType === 'xadrez' ? createInitialChessState() : undefined,
+              corrida:
+                validInvitedGameType === 'corrida' || validInvitedGameType === 'downhill'
+                  ? {
+                      totalLaps: validInvitedGameType === 'downhill' ? 1 : 3,
+                      countdownStartAt: null,
+                      raceStartAt: null,
+                      p1Lap: 1,
+                      p2Lap: 1,
+                      p1Progress: 0,
+                      p2Progress: 0,
+                      p1FinishMs: null,
+                      p2FinishMs: null,
+                      winnerSlot: null,
+                      winReason: null,
+                    }
+                  : undefined,
+              ...(validInvitedGameType === 'domino'
+                ? {
+                    dominoMode: '1v1' as DominoMode,
+                    maxPlayers: 2 as const,
+                    dominoSeats: [{ slot: 1 as DominoSlot, userId: user.id, name: user.name }],
+                    dominoSockets: new Map<DominoSlot, WebSocket>([[1, ws]]),
+                    dominoTimeouts: {},
+                  }
+                : {}),
+              ...(validInvitedGameType === 'truco'
+                ? {
+                    trucoMode: '1v1' as TrucoMode,
+                    maxPlayers: 2 as const,
+                    trucoSeats: [{ slot: 1 as TrucoSlot, userId: user.id, name: user.name }],
+                    trucoSockets: new Map<TrucoSlot, WebSocket>([[1, ws]]),
+                    trucoTimeouts: {},
+                  }
+                : {}),
+            };
+
+            rooms.set(invitedRoom.id, invitedRoom);
+            attachedRoomId = invitedRoom.id;
+            attachedSlot = 1;
+
+            ws.send(
+              JSON.stringify({
+                type: 'room:joined',
+                slot: 1,
+                room: serializeRoom(invitedRoom, 1),
+                serverNow: Date.now(),
+                userBalanceCents: user.balanceCents,
+              }),
+            );
+            broadcastRoomList();
+            return;
+          }
+
           if (gameType === 'dama' && msg.rpcStakePaid === true) {
             const refundCents = Number(msg.rpcStakeCents);
             if (Number.isInteger(refundCents) && refundCents > 0) {
