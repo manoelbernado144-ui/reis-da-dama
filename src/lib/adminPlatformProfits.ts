@@ -56,6 +56,8 @@ const GAME_SLUG_LABELS: Record<string, string> = {
   turk_damasi: 'Damas Turcas',
   xadrez: 'Xadrez',
   chess: 'Xadrez',
+  sinuca: 'Sinuca 8-Ball',
+  sinuca_1v1: 'Sinuca 8-Ball',
   velha: 'Jogo da Velha',
   tic_tac_toe: 'Jogo da Velha',
   f1: 'Fórmula 1 Grand Prix',

@@ -37,8 +37,8 @@ interface MyInvitesViewProps {
   onOpenInviteModal: () => void;
 }
 
-const GAME_CHOICES: OnlineGameType[] = ['ludo', 'dama', 'xadrez', 'velha', 'corrida', 'downhill', 'domino', 'truco'];
-const DIRECT_EMAIL_GAMES: InviteGameKey[] = ['ludo', 'dama', 'damas_turcas', 'velha', 'xadrez', 'f1', 'corrida', 'domino', 'truco'];
+const GAME_CHOICES: OnlineGameType[] = ['sinuca', 'ludo', 'dama', 'xadrez', 'velha', 'corrida', 'downhill', 'domino', 'truco'];
+const DIRECT_EMAIL_GAMES: InviteGameKey[] = ['sinuca', 'ludo', 'dama', 'damas_turcas', 'velha', 'xadrez', 'f1', 'corrida', 'domino', 'truco'];
 const ONLINE_GAME_SET = new Set<string>(GAME_CHOICES);
 
 export const MyInvitesView: React.FC<MyInvitesViewProps> = ({

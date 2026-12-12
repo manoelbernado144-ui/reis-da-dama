@@ -49,6 +49,7 @@ export interface SupabaseRoomInviteRow {
 const VALID_GAMES = new Set<OnlineGameType>([
   'dama',
   'ludo',
+  'sinuca',
   'xadrez',
   'velha',
   'corrida',

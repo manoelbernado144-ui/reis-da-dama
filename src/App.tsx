@@ -36,6 +36,7 @@ import { PlayerAvatar } from './components/PlayerBadge';
 import { PlayerProfileView } from './components/PlayerProfileView';
 import { RankingView } from './components/RankingView';
 import { RulesModal } from './components/RulesModal';
+import { SinucaGame } from './components/SinucaGame';
 import { TrucoGame } from './components/TrucoGame';
 import { VelhaGame } from './components/VelhaGame';
 import { WalletPixModal } from './components/WalletPixModal';
@@ -158,6 +159,7 @@ const MODE_DOMINO_IMG = '/src/assets/images/mode_domino_table_1796302359935.jpg'
 const MODE_TRUCO_IMG = '/src/assets/images/mode_truco_table_1796307604458.jpg';
 const MODE_WW2_FPS_IMG = '/src/assets/images/ww2_fps_battlefield_cover_1796702735121.jpg';
 const MODE_LUDO_IMG = '/src/assets/images/card_ludo_gold_1797033203875.jpg';
+const MODE_SINUCA_IMG = '/assets/card_sinuca_gold.svg';
 const CREST_IMG = '/src/assets/images/crest_reis_dama_1795994181132.jpg';
 
 function isPathAdmin(): boolean {
@@ -349,6 +351,15 @@ const AppShell: React.FC<AppShellProps> = ({
       title: t('games.ww2_fps.title'),
       desc: t('games.ww2_fps.desc'),
       cta: t('games.ww2_fps.cta'),
+    },
+    {
+      key: 'sinuca',
+      imgKey: 'm15',
+      imgSrc: MODE_SINUCA_IMG,
+      badge: t('games.sinuca.badge', { minStake: minStakeLabel }),
+      title: t('games.sinuca.title'),
+      desc: t('games.sinuca.desc'),
+      cta: t('games.sinuca.cta'),
     },
     {
       key: 'ludo',
@@ -1182,6 +1193,47 @@ const AppShell: React.FC<AppShellProps> = ({
               />
             )}
 
+            {playMode === 'sinuca' && (
+              <SinucaGame
+                key="sinuca-1v1-multiplayer"
+                user={user}
+                token={token}
+                currency={currency}
+                exchangeRate={exchangeRate}
+                usdRates={usdRates}
+                autoJoinCode={
+                  pendingRoomAction?.gameType === 'sinuca'
+                    ? (pendingRoomAction.joinCode ?? null)
+                    : null
+                }
+                autoCreateStakeCents={
+                  pendingRoomAction?.gameType === 'sinuca'
+                    ? (pendingRoomAction.createStakeCents ?? null)
+                    : null
+                }
+                onConsumedRoomAction={() => setPendingRoomAction(null)}
+                onBack={() => {
+                  setPendingRoomAction(null);
+                  setPlayMode('hub');
+                }}
+                onRequireLogin={requireLogin}
+                onRequireRules={() => openRules(true)}
+                onOpenWallet={() => openWallet('deposit')}
+                onBalanceChanged={(newBalanceCents) =>
+                  setUser((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          balanceCents: newBalanceCents,
+                          saldoFichas: Math.round(newBalanceCents / 100),
+                        }
+                      : prev,
+                  )
+                }
+                onRefreshUser={refreshUser}
+              />
+            )}
+
             {playMode === 'downhill' && (
               <DownhillGame
                 token={token}
@@ -1559,6 +1611,7 @@ function AppContent() {
         'dama',
         'damas_turcas',
         'ludo',
+        'sinuca',
         'velha',
         'xadrez',
         'corrida',
@@ -1571,6 +1624,7 @@ function AppContent() {
       const VALID_ONLINE_WS_GAMES: ReadonlySet<string> = new Set([
         'dama',
         'ludo',
+        'sinuca',
         'velha',
         'xadrez',
         'corrida',

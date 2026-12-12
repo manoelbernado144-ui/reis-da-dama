@@ -17,7 +17,7 @@ interface ChatViewProps {
   onOpenLanguageSettings: () => void;
 }
 
-const GAME_CHOICES: OnlineGameType[] = ['ludo', 'dama', 'xadrez', 'velha', 'corrida', 'downhill', 'domino', 'truco'];
+const GAME_CHOICES: OnlineGameType[] = ['sinuca', 'ludo', 'dama', 'xadrez', 'velha', 'corrida', 'downhill', 'domino', 'truco'];
 
 export const ChatView: React.FC<ChatViewProps> = ({
   user,

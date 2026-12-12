@@ -9,7 +9,7 @@ interface OnlinePlayersBarProps {
   compact?: boolean;
 }
 
-const GAME_CHOICES: OnlineGameType[] = ['ludo', 'dama', 'xadrez', 'velha', 'corrida', 'downhill', 'domino', 'truco'];
+const GAME_CHOICES: OnlineGameType[] = ['sinuca', 'ludo', 'dama', 'xadrez', 'velha', 'corrida', 'downhill', 'domino', 'truco'];
 
 export const OnlinePlayersBar: React.FC<OnlinePlayersBarProps> = ({ compact = false }) => {
   const { lang, t } = useI18n();
