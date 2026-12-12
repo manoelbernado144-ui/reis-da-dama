@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import {
   ArrowLeft,
+  Car,
   Check,
   Copy,
   Flag,
+  Gauge,
   Loader2,
   Lock,
   RotateCcw,
@@ -160,9 +162,12 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  // Solo 3D race mode (only active when parent explicitly launches autoStartSolo)
+  // Free Practice Mode ("Treino Livre": Pista Livre solo or Duelo de Treino vs Piloto Teste)
+  const [lobbyTab, setLobbyTab] = useState<'valendo' | 'treino'>('valendo');
+  const [practiceType, setPracticeType] = useState<'free' | 'duel'>('duel');
   const [soloActive, setSoloActive] = useState<boolean>(() => Boolean(autoStartSolo));
   const [soloFinishMs, setSoloFinishMs] = useState<number | null>(null);
+  const [soloFinishPosition, setSoloFinishPosition] = useState<number>(1);
   const [soloRunId, setSoloRunId] = useState(0);
 
   // Race HUD & UI controls
@@ -596,10 +601,12 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
   }, [activeRoomCode, gameMode, settleWinnerPayout]);
 
   const inArena = Boolean(room || soloActive);
+  const isPractice = !room && soloActive;
+  const isFreeRoamPractice = isPractice && practiceType === 'free';
   const arenaSessionKey = room
     ? `pvp-${room.code}-${mySlot}-${gameMode}`
     : soloActive
-      ? `solo-${gameMode}-${soloRunId}`
+      ? `solo-${gameMode}-${practiceType}-${soloRunId}`
       : '';
 
   // Notify parent layout to hide fixed bottom bar whenever active 3D race is running
@@ -609,6 +616,9 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
       onArenaActiveChange?.(false);
     };
   }, [inArena, onArenaActiveChange]);
+
+  const latestHudPosRef = useRef(1);
+  latestHudPosRef.current = hud.position;
 
   // Mount Three.js RacingEngine whenever entering the 3D arena
   useEffect(() => {
@@ -621,7 +631,8 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
       container: mountEl,
       playerSlot: room ? mySlot : 1,
       totalLaps: room?.corrida?.totalLaps ?? TOTAL_LAPS,
-      soloAiOpponent: !room && soloActive,
+      soloAiOpponent: !room && soloActive && practiceType === 'duel',
+      freeRoam: !room && soloActive && practiceType === 'free',
       gameMode,
       callbacks: {
         onHudUpdate: (snapshot) => {
@@ -685,6 +696,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
             // Credit real 90% winner payout directly in Supabase
             void settleWinnerPayout(finishedRoom, winnerSlot);
           } else {
+            setSoloFinishPosition(latestHudPosRef.current);
             setSoloFinishMs(finishTimeMs);
           }
         },
@@ -1157,10 +1169,12 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
     }
   }
 
-  function handleStartSolo() {
+  function handleStartPractice(modeType: 'free' | 'duel') {
     setError(null);
     setErrorCode(null);
+    setPracticeType(modeType);
     setSoloFinishMs(null);
+    setSoloFinishPosition(1);
     setSoloActive(true);
     setSoloRunId((id) => id + 1);
   }
@@ -1187,42 +1201,32 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
         ? mySlot === 1
           ? room.p1Name || 'Você'
           : room.p2Name || 'Você'
-        : user?.name || 'Piloto 1';
+        : user?.name || 'Você';
     const oppName =
       room
         ? mySlot === 1
           ? room.p2Name || 'Aguardando...'
           : room.p1Name || 'Adversário'
-        : 'Rival IA (Treino)';
+        : 'Oponente';
 
     const isFinished = Boolean(room?.status === 'finished' || soloFinishMs !== null);
-    const iWon = room ? room.winnerSlot === mySlot : soloFinishMs !== null;
+    const iWon = room
+      ? room.winnerSlot === mySlot
+      : soloFinishMs !== null && (isFreeRoamPractice || soloFinishPosition === 1);
     const winnerName = room
       ? room.winnerSlot === 1
         ? room.p1Name || 'Piloto 1'
         : room.p2Name || 'Piloto 2'
-      : myName;
+      : iWon
+        ? myName
+        : 'Oponente';
     // Winner prize is already computed server-side with internal platform fee applied
     const roomWinReason = room?.corrida?.winReason || null;
 
-    const soloMultiplier = Number(
-      Math.min(
-        2.5,
-        1 +
-          (hud.speedKmh / 320) * 0.75 +
-          (hud.nitroActive ? 0.35 : 0) +
-          (hud.drifting || hud.inShortcut || hud.airborne ? 0.25 : 0) +
-          (hud.position === 1 && hud.elapsedMs > 0 ? 0.15 : 0)
-      ).toFixed(2)
-    );
     const pvpMultiplier =
       room && room.stakeCents > 0 ? Number((room.payoutCents / room.stakeCents).toFixed(1)) : 1.8;
-    const multiplierDisplay = room
-      ? `${pvpMultiplier.toFixed(1)}x`
-      : `${soloMultiplier.toFixed(1)}x`;
-    const prizeDisplay = room
-      ? formatMoney(room.payoutCents)
-      : formatMoney(Math.round(stakeCents * soloMultiplier));
+    const multiplierDisplay = room ? `${pvpMultiplier.toFixed(1)}x` : 'LIVRE';
+    const prizeDisplay = room ? formatMoney(room.payoutCents) : 'Gratuito';
 
     const minimapNode = (
       <>
@@ -1261,14 +1265,16 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
             stroke="#0f172a"
             strokeWidth="1"
           />
-          <circle
-            cx={oMinimap.x}
-            cy={oMinimap.y}
-            r="4.2"
-            fill="#ef4444"
-            stroke="#ffffff"
-            strokeWidth="1.2"
-          />
+          {!isFreeRoamPractice && (
+            <circle
+              cx={oMinimap.x}
+              cy={oMinimap.y}
+              r="4.2"
+              fill="#ef4444"
+              stroke="#ffffff"
+              strokeWidth="1.2"
+            />
+          )}
           <circle
             cx={pMinimap.x}
             cy={pMinimap.y}
@@ -1293,7 +1299,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
         {/* Isolated WebGL Canvas Mount */}
         <div ref={canvasMountRef} className="absolute inset-0" />
 
-        {/* PROFESSIONAL TOP TELEMETRY HUD (MODE-EXCLUSIVE: DRIFT STREET vs F1 BROADCAST) */}
+        {/* PROFESSIONAL TOP TELEMETRY HUD */}
         <RaceTopHud
           speedKmh={hud.speedKmh}
           maxSpeedKmh={gameMode === 'f1' ? 380 : 340}
@@ -1302,16 +1308,26 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
           distanceMeters={hud.distanceMeters}
           totalDistanceMeters={hud.totalDistanceMeters}
           elapsedMs={soloFinishMs ?? hud.elapsedMs}
-          position={hud.position}
-          stageLabel={`Volta ${hud.lap}/${totalLaps}`}
+          position={isFreeRoamPractice ? 1 : hud.position}
+          totalRacers={isFreeRoamPractice ? 1 : 2}
+          stageLabel={isFreeRoamPractice ? `Volta ${hud.lap}` : `Volta ${hud.lap}/${totalLaps}`}
           prizeDisplay={prizeDisplay}
           multiplierDisplay={multiplierDisplay}
           isRealMatch={Boolean(room)}
+          practiceTag={isPractice ? 'MODO TREINO' : null}
+          practiceSubLabel={isFreeRoamPractice ? 'Pista Livre' : 'Duelo de Treino'}
+          hideOpponentProgress={isFreeRoamPractice}
           myName={myName}
           oppName={oppName}
           myPct={myPct}
           oppPct={oppPct}
-          exitLabel={room?.status === 'playing' ? 'Abandonar' : 'Menu Principal'}
+          exitLabel={
+            isPractice
+              ? 'Sair do Treino'
+              : room?.status === 'playing'
+                ? 'Abandonar'
+                : 'Menu Principal'
+          }
           onExit={handleLeaveArena}
           muted={muted}
           onToggleMute={() => {
@@ -1535,12 +1551,14 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
                   ? iWon
                     ? 'VITÓRIA NA CORRIDA 3D!'
                     : 'CORRIDA FINALIZADA'
-                  : 'TREINO CONCLUÍDO!'}
+                  : iWon
+                    ? 'TREINO CONCLUÍDO!'
+                    : 'DUELO DE TREINO FINALIZADO'}
               </h2>
               <p className="mt-1 text-sm font-semibold text-slate-300">
                 {room
                   ? `Vencedor: ${winnerName}`
-                  : `Tempo nas ${TOTAL_LAPS} voltas: ${formatRaceTime(soloFinishMs || 0)}`}
+                  : `Vencedor: ${winnerName} · Tempo nas ${TOTAL_LAPS} voltas: ${formatRaceTime(soloFinishMs || 0)}`}
               </p>
 
               {room && (
@@ -1563,7 +1581,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
                 {!room && (
                   <button
                     type="button"
-                    onClick={handleStartSolo}
+                    onClick={() => handleStartPractice(practiceType)}
                     className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-amber-400 py-3 text-sm font-black text-slate-950 hover:bg-amber-300"
                   >
                     <RotateCcw className="h-4 w-4" />
@@ -1575,7 +1593,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
                   onClick={handleLeaveArena}
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 py-3 text-sm font-bold text-white hover:bg-slate-700"
                 >
-                  Menu Principal
+                  {isPractice ? 'Sair do Treino' : 'Menu Principal'}
                 </button>
               </div>
             </div>
@@ -1623,10 +1641,10 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
             {gameMode === 'drift' ? (
               <>
                 <h1 className="font-display text-2xl font-black tracking-wide text-white uppercase sm:text-3xl">
-                  UNDERGROUND <span className="text-cyan-400">DRIFT</span>
+                  UNDERGROUND <span className="text-[#FACC15]">DRIFT</span>
                 </h1>
                 <p className="text-xs text-zinc-400">
-                  Corrida de Rua Noturna • Carro JDM PBR • Becos Atalhos • Árbitro na Largada &amp; TURBO NOS
+                  Circuito Urbano 3D · Atalhos &amp; Rampa · Turbo NOS · Largada 3-2-1
                 </p>
               </>
             ) : (
@@ -1635,7 +1653,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
                   FÓRMULA 1 <span className="text-red-500">GRAND PRIX</span>
                 </h1>
                 <p className="text-xs text-zinc-400">
-                  Ferrari F1 PBR • Circuito Urbano Noturno • 5 Luzes FIA • DRS, ERS, Pit Lane &amp; Track Limits
+                  Ferrari F1 PBR · Circuito Urbano · 5 Luzes FIA · DRS, ERS, Pit Lane &amp; Track Limits
                 </p>
               </>
             )}
@@ -1643,7 +1661,66 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
         </div>
       </div>
 
-      {error && (
+      {/* CLEAR TWO-MODE MENU: JOGAR VALENDO (REAL WALLET) vs TREINO LIVRE (100% GRATUITO) */}
+      <div className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <button
+          type="button"
+          onClick={() => setLobbyTab('valendo')}
+          className={`flex items-center justify-between gap-3 rounded-2xl border px-5 py-4 text-left transition-all ${
+            lobbyTab === 'valendo'
+              ? 'border-[#FACC15] bg-[#FACC15]/10 shadow-[0_0_24px_rgba(250,204,21,0.12)]'
+              : 'border-zinc-800 bg-[#0D0D0F] hover:border-zinc-700'
+          }`}
+        >
+          <div className="flex items-center gap-3.5">
+            <div
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${
+                lobbyTab === 'valendo' ? 'bg-[#FACC15] text-black' : 'bg-zinc-900 text-[#FACC15]'
+              }`}
+            >
+              <Trophy className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="text-base font-black tracking-wide text-white uppercase">
+                Jogar Valendo
+              </div>
+              <p className="mt-0.5 text-xs text-zinc-400">
+                Salas reais usando o saldo da carteira · Prêmio para o vencedor
+              </p>
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setLobbyTab('treino')}
+          className={`flex items-center justify-between gap-3 rounded-2xl border px-5 py-4 text-left transition-all ${
+            lobbyTab === 'treino'
+              ? 'border-[#FACC15] bg-[#FACC15]/10 shadow-[0_0_24px_rgba(250,204,21,0.12)]'
+              : 'border-zinc-800 bg-[#0D0D0F] hover:border-zinc-700'
+          }`}
+        >
+          <div className="flex items-center gap-3.5">
+            <div
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${
+                lobbyTab === 'treino' ? 'bg-[#FACC15] text-black' : 'bg-zinc-900 text-amber-300'
+              }`}
+            >
+              <Gauge className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="text-base font-black tracking-wide text-white uppercase">
+                Treino Livre
+              </div>
+              <p className="mt-0.5 text-xs text-zinc-400">
+                100% gratuito · Sem desconto na carteira e sem exigir saldo mínimo
+              </p>
+            </div>
+          </div>
+        </button>
+      </div>
+
+      {error && lobbyTab === 'valendo' && (
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/40 bg-red-500/15 px-4 py-3 text-xs font-semibold text-red-200">
           <span>{error}</span>
           {errorCode === 'INSUFFICIENT_BALANCE' && (
@@ -1659,6 +1736,61 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
         </div>
       )}
 
+      {lobbyTab === 'treino' ? (
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+          {/* Option A: Pista Livre (Solo Free Roam) */}
+          <div className="flex flex-col justify-between rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-6">
+            <div>
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-zinc-900 text-[#FACC15]">
+                  <Car className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-black text-white uppercase">Pista Livre</h2>
+                  <p className="text-xs text-zinc-400">Treino solo · Voltas contínuas</p>
+                </div>
+              </div>
+              <p className="mt-4 text-sm leading-relaxed text-zinc-300">
+                Corra e treine drift sozinho pelo circuito urbano 3D para testar o volante, pedais de freio, acelerador, velocidade e o turbo nitro sem pressão.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleStartPractice('free')}
+              className="mt-6 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#FACC15] px-5 py-3 text-sm font-black text-black transition-colors hover:bg-yellow-300"
+            >
+              <Flag className="h-4 w-4" />
+              <span>Entrar na Pista Livre</span>
+            </button>
+          </div>
+
+          {/* Option B: Duelo de Treino (Vs Oponente) */}
+          <div className="flex flex-col justify-between rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-6">
+            <div>
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-zinc-900 text-[#FACC15]">
+                  <Users className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-black text-white uppercase">Duelo de Treino</h2>
+                  <p className="text-xs text-zinc-400">3 voltas · Contra Oponente</p>
+                </div>
+              </div>
+              <p className="mt-4 text-sm leading-relaxed text-zinc-300">
+                Dispute uma corrida completa contra um <strong className="text-white">Oponente</strong> na pista para aquecer antes de jogar valendo saldo.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleStartPractice('duel')}
+              className="mt-6 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#FACC15]/50 bg-[#FACC15]/15 px-5 py-3 text-sm font-black text-[#FACC15] transition-colors hover:bg-[#FACC15] hover:text-black"
+            >
+              <Flag className="h-4 w-4" />
+              <span>Iniciar Duelo de Treino</span>
+            </button>
+          </div>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Create Room Card */}
         <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5 lg:col-span-7">
@@ -1841,6 +1973,7 @@ export const CorridaGame: React.FC<CorridaGameProps> = ({
           </div>
         </div>
       </div>
+      )}
     </section>
   );
 };

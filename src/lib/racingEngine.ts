@@ -201,6 +201,8 @@ export interface RacingEngineOptions {
   playerSlot: 1 | 2;
   totalLaps?: number;
   soloAiOpponent?: boolean;
+  /** Solo free-roam practice with no opponent car and continuous laps */
+  freeRoam?: boolean;
   /** Independent mode: 'drift' (Underground Drift Street) or 'f1' (Official Formula 1 Grand Prix) */
   gameMode?: RaceGameMode;
   /** Optional public Supabase .glb/.gltf URL for the mode's 3D car model */
@@ -2074,6 +2076,7 @@ export class RacingEngine {
   private playerSlot: 1 | 2;
   private totalLaps: number;
   private soloAiOpponent: boolean;
+  private freeRoam: boolean;
   private gameMode: RaceGameMode;
   private callbacks: RacingEngineCallbacks;
   private multiplayerGrid: F1GridCarConfig[] | null = null;
@@ -2203,6 +2206,7 @@ export class RacingEngine {
     this.playerSlot = options.playerSlot;
     this.totalLaps = options.totalLaps ?? TOTAL_LAPS;
     this.soloAiOpponent = options.soloAiOpponent ?? false;
+    this.freeRoam = options.freeRoam ?? false;
     this.gameMode = options.gameMode ?? 'drift';
     this.callbacks = options.callbacks;
     this.circuit = buildCircuitData();
@@ -2243,19 +2247,18 @@ export class RacingEngine {
 
     this.camera = new THREE.PerspectiveCamera(62, width / height, 0.3, 3000);
 
-    // Balanced Sunny Daylight HDRI Environment Map for realistic PBR car reflections without white blowout
-    const daylightHdri = createNightCityHdriEnvironment(this.renderer);
-    this.pmremGenerator = daylightHdri.pmrem;
-    this.envRenderTarget = daylightHdri.envRT;
+    const hdriBundle = createNightCityHdriEnvironment(this.renderer);
+    this.pmremGenerator = hdriBundle.pmrem;
+    this.envRenderTarget = hdriBundle.envRT;
     this.scene.environment = this.envRenderTarget.texture;
     this.scene.environmentIntensity = 0.72;
 
-    // Natural Sunny Daylight Rig: Soft Sky/Ground HemisphereLight + Balanced Warm Sun with Dynamic Shadows
     const hemi = new THREE.HemisphereLight(0x87ceeb, 0x4b5563, 0.65);
     this.scene.add(hemi);
 
     this.sunLight = new THREE.DirectionalLight(0xfff5e0, 1.9);
     this.sunLight.position.set(110, 175, 90);
+
     if (!this.isSoftwareGl) {
       this.sunLight.castShadow = true;
       this.sunLight.shadow.mapSize.set(2048, 2048);
@@ -2272,7 +2275,6 @@ export class RacingEngine {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Clean Post-Processing Pipeline (UnrealBloomPass removed completely for zero blown-out glare)
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
@@ -2297,20 +2299,28 @@ export class RacingEngine {
 
     const shadowTex = createContactShadowTexture();
 
-    // Mode-exclusive 3D vehicles: Mode 1 = Tuned JDM Drift Coupes | Mode 2 = Formula 1 Cars (2..8 cars)
+    // Mode-exclusive 3D vehicles:
+    // Mode 1 (Underground Drift) = Widebody JDM Tuned Drift Cars
+    // Mode 2 (Formula 1) = Scuderia Ferrari F1 Open-Wheel Cars
     if (this.gameMode === 'drift') {
+      const pPrimary = this.playerSlot === 1 ? 0x0284c7 : 0xe11d48;
+      const pAccent = this.playerSlot === 1 ? 0x22d3ee : 0xfacc15;
+      const pGlow = this.playerSlot === 1 ? 0x06b6d4 : 0xf43f5e;
+      const oPrimary = this.playerSlot === 1 ? 0xe11d48 : 0x0284c7;
+      const oAccent = this.playerSlot === 1 ? 0xfacc15 : 0x22d3ee;
+      const oGlow = this.playerSlot === 1 ? 0xf43f5e : 0x06b6d4;
       this.playerRig = createJdmDriftCarRig(
-        0x0f52ba,
-        0x22d3ee,
-        0x06b6d4,
+        pPrimary,
+        pAccent,
+        pGlow,
         shadowTex,
         !this.isSoftwareGl,
         true
       );
       this.opponentRig = createJdmDriftCarRig(
-        0xb91c1c,
-        0xfacc15,
-        0xf59e0b,
+        oPrimary,
+        oAccent,
+        oGlow,
         shadowTex,
         !this.isSoftwareGl,
         false
@@ -2422,11 +2432,13 @@ export class RacingEngine {
     }
 
     this.scene.add(this.playerRig.root);
-    if (!multiGrid) {
+    if (!multiGrid && !this.freeRoam) {
       this.scene.add(this.opponentRig.root);
+    } else if (this.freeRoam) {
+      this.opponentRig.root.visible = false;
     }
 
-    // Pooled Tire Smoke Particles, Golden Titanium Underbody Sparks & Live Rubber Drift Skid Marks
+    // Pooled Tire Smoke, Sparks & Drift Skid Marks
     this.tireSmoke = new TireSmokeSystem(this.scene, 140);
     this.skidMarks = new TireSkidMarksSystem(this.scene, 240);
     this.underbodySparks = new UnderbodySparksSystem(this.scene, 120);
@@ -2472,7 +2484,7 @@ export class RacingEngine {
       return true;
     };
 
-    // 1. Realistic Sunny Blue Sky Dome (radius 2400 stays safely inside camera.far = 3000)
+    // 1. Sky Dome: Sunny Daylight Urban Sky
     const skyTex = createNightSkyDomeTexture();
     const skyMesh = new THREE.Mesh(
       new THREE.SphereGeometry(2400, 32, 20),
@@ -2480,18 +2492,22 @@ export class RacingEngine {
     );
     this.scene.add(skyMesh);
 
-    // 2. Realistic Urban Ground Plane extending smoothly to the horizon
+    // 2. Ground Plane
     const urbanGroundTex = createNightGroundTexture(maxAniso);
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(3800, 3800),
-      new THREE.MeshStandardMaterial({ map: urbanGroundTex, roughness: 0.88, metalness: 0.04 })
+      new THREE.MeshStandardMaterial({
+        map: urbanGroundTex,
+        roughness: 0.88,
+        metalness: 0.04,
+      })
     );
     ground.rotation.x = -Math.PI / 2;
     ground.position.set(100, 0, 0);
     ground.receiveShadow = !this.isSoftwareGl;
     this.scene.add(ground);
 
-    // 3. Realistic Medium Concrete Urban Sidewalks
+    // 3. Urban Sidewalks
     const sidewalkMat = new THREE.MeshStandardMaterial({
       color: 0x8d97a6,
       roughness: 0.86,
@@ -2509,7 +2525,7 @@ export class RacingEngine {
     runoffR.receiveShadow = !this.isSoftwareGl;
     this.scene.add(runoffL, runoffR);
 
-    // 4. Realistic Dark Granular Asphalt Surface with Light Natural Specular Reflections
+    // 4. Asphalt Surface: Daylight Granular Asphalt
     const wetAsphalt = createWetAsphaltTextures(maxAniso);
     const roadMat = new THREE.MeshStandardMaterial({
       map: wetAsphalt.map,
@@ -2527,7 +2543,7 @@ export class RacingEngine {
     roadMesh.receiveShadow = !this.isSoftwareGl;
     this.scene.add(roadMesh);
 
-    // 5. High-Contrast Red & White Racing Curbs (Zebras)
+    // 5. Racing Curbs (Red/White FIA Zebras)
     const curbTex = createCurbTexture(maxAniso);
     const curbMat = new THREE.MeshStandardMaterial({
       map: curbTex,
@@ -2546,15 +2562,15 @@ export class RacingEngine {
     curbRight.receiveShadow = !this.isSoftwareGl;
     this.scene.add(curbLeft, curbRight);
 
-    // 6. Solid Continuous Concrete / FIA TecPro Barriers with Dynamic Shadows
+    // 6. Guard-Rails & Urban Barriers
     const barrierMat = new THREE.MeshStandardMaterial({
-      color: this.gameMode === 'f1' ? 0xdbe4ee : 0xb8c2ce,
+      color: this.gameMode === 'f1' ? 0xdbe4ee : 0x475569,
       metalness: 0.08,
       roughness: 0.72,
       side: THREE.DoubleSide,
     });
     const topBandMat = new THREE.MeshStandardMaterial({
-      color: this.gameMode === 'f1' ? 0xdc2626 : 0x334155,
+      color: this.gameMode === 'f1' ? 0xdc2626 : 0x06b6d4,
       metalness: 0.3,
       roughness: 0.45,
       side: THREE.DoubleSide,
@@ -2562,14 +2578,14 @@ export class RacingEngine {
     const railOffset = TRACK_HALF_WIDTH + 2.45;
     // In F1 mode, BOTH inner and outer guard rails are 100% continuous solid walls (no street-shortcut gaps)
     const innerGaps = this.gameMode === 'f1' ? undefined : this.circuit.innerBarrierGaps;
-    const railL = new THREE.Mesh(buildGuardRailRibbon(samples, -railOffset, 0.05, 1.15), barrierMat);
-    const railLTop = new THREE.Mesh(buildGuardRailRibbon(samples, -railOffset, 1.15, 1.38), topBandMat);
+    const railL = new THREE.Mesh(buildGuardRailRibbon(samples, -railOffset, 0.05, 1.05), barrierMat);
+    const railLTop = new THREE.Mesh(buildGuardRailRibbon(samples, -railOffset, 1.05, 1.34), topBandMat);
     const railR = new THREE.Mesh(
-      buildGuardRailRibbon(samples, railOffset, 0.05, 1.15, innerGaps),
+      buildGuardRailRibbon(samples, railOffset, 0.05, 1.05, innerGaps),
       barrierMat
     );
     const railRTop = new THREE.Mesh(
-      buildGuardRailRibbon(samples, railOffset, 1.15, 1.38, innerGaps),
+      buildGuardRailRibbon(samples, railOffset, 1.05, 1.34, innerGaps),
       topBandMat
     );
     if (!this.isSoftwareGl) {
@@ -2580,7 +2596,7 @@ export class RacingEngine {
     }
     this.scene.add(railL, railLTop, railR, railRTop);
 
-    // Instanced Urban Streetlights lining the avenues (skipping inner shortcut gaps)
+    // Instanced Urban Streetlights
     const lampStep = 10;
     const lampPositions: Array<{ x: number; z: number; yaw: number; side: number }> = [];
     for (let i = 0; i < samples.length; i += lampStep) {
@@ -2603,14 +2619,18 @@ export class RacingEngine {
     }
 
     const poleGeo = new THREE.CylinderGeometry(0.11, 0.16, 8.2, 7);
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.72, roughness: 0.38 });
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      metalness: 0.82,
+      roughness: 0.3,
+    });
     const armGeo = new THREE.BoxGeometry(2.4, 0.14, 0.14);
     const lampHeadGeo = new THREE.BoxGeometry(0.9, 0.16, 0.34);
     const lampGlowMat = new THREE.MeshStandardMaterial({
       color: 0xe2e8f0,
       emissive: 0xfff8e1,
       emissiveIntensity: 0.12,
-      roughness: 0.4,
+      roughness: 0.25,
     });
 
     const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, lampPositions.length);
@@ -2633,7 +2653,7 @@ export class RacingEngine {
       dummy.updateMatrix();
       armInst.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(lp.x + inX * 2.1, 8.0, lp.z + inZ * 2.1);
+      dummy.position.set(lp.x + inX * 2.1, 7.95, lp.z + inZ * 2.1);
       dummy.updateMatrix();
       headInst.setMatrixAt(idx, dummy.matrix);
     });
@@ -2749,20 +2769,20 @@ export class RacingEngine {
     // 8C. Spectator Crowd Behind Protective Barriers + Real-Time Camera Flashes
     this.crowdFlashes = createCrowdAndFlashes(this.scene, samples, railOffset, this.isSoftwareGl);
 
-    // 8E. Mode-exclusive Daylight Street Billboards (natural matte/satin finish, zero night blowout)
+    // 8E. Mode-exclusive Urban Trackside Billboards
     const billboardConfigs: Array<{ x: number; y: number; z: number; yaw: number; title: string; sub: string; hex: string }> =
-      this.gameMode === 'drift'
+      this.gameMode === 'f1'
         ? [
-            { x: -17.5, y: 8.5, z: -26, yaw: Math.PI * 0.5, title: 'DRIFT KING', sub: 'UNDERGROUND CLUB', hex: '#06b6d4' },
-            { x: 17.5, y: 8.5, z: -58, yaw: -Math.PI * 0.5, title: 'NITRO NOS', sub: 'STREET CIRCUIT', hex: '#ec4899' },
-            { x: -17.5, y: 9.0, z: -102, yaw: Math.PI * 0.5, title: 'TURBO GP', sub: 'PRO DRIFT SERIES', hex: '#f59e0b' },
-            { x: 17.5, y: 8.5, z: 32, yaw: -Math.PI * 0.5, title: 'JDM TUNERS', sub: 'DAYLIGHT GP', hex: '#a855f7' },
-          ]
-        : [
             { x: -17.5, y: 8.5, z: -26, yaw: Math.PI * 0.5, title: 'SCUDERIA F1', sub: 'STREET GRAND PRIX', hex: '#ef4444' },
             { x: 17.5, y: 8.5, z: -58, yaw: -Math.PI * 0.5, title: 'DRS ZONE', sub: 'ERS OVERTAKE +3X', hex: '#10b981' },
             { x: -17.5, y: 9.0, z: -102, yaw: Math.PI * 0.5, title: 'PIRELLI P-ZERO', sub: 'MONACO · STREET GP', hex: '#facc15' },
             { x: 17.5, y: 8.5, z: 32, yaw: -Math.PI * 0.5, title: 'PIT LANE 80', sub: 'OFFICIAL FIA CIRCUIT', hex: '#06b6d4' },
+          ]
+        : [
+            { x: -17.5, y: 8.5, z: -26, yaw: Math.PI * 0.5, title: 'DRIFT GP', sub: 'UNDERGROUND STREET', hex: '#06b6d4' },
+            { x: 17.5, y: 8.5, z: -58, yaw: -Math.PI * 0.5, title: 'TURBO NOS', sub: 'NITRO BOOST ZONE', hex: '#facc15' },
+            { x: -17.5, y: 9.0, z: -102, yaw: Math.PI * 0.5, title: 'APEX DRIFT', sub: 'ATALHOS & RAMPA 3D', hex: '#ec4899' },
+            { x: 17.5, y: 8.5, z: 32, yaw: -Math.PI * 0.5, title: 'STREET GP', sub: 'VELOCIDADE MÁXIMA', hex: '#38bdf8' },
           ];
     const boardGeo = new THREE.BoxGeometry(11.5, 4.3, 0.45);
     for (const bc of billboardConfigs) {
@@ -3194,9 +3214,8 @@ export class RacingEngine {
       this.scene.add(coneInst);
     }
 
-    // 10. THREE ELEVATED CURVED CONCRETE HIGHWAY VIADUCTS / OVERPASSES (NFS UNBOUND SIGNATURE!)
+    // 10. ELEVATED CONCRETE HIGHWAY VIADUCTS
     const overpassConfigs: Array<{ pts: Array<[number, number, number]>; width: number }> = [
-      // Overpass 1: Sweeps high above the Main Start Avenue (visible right from the starting grid!)
       {
         pts: [
           [-88, 12.2, -52],
@@ -3207,7 +3226,6 @@ export class RacingEngine {
         ],
         width: 11.5,
       },
-      // Overpass 2: Arches over Turn 2 East Sweeper
       {
         pts: [
           [145, 12.5, -245],
@@ -3217,7 +3235,6 @@ export class RacingEngine {
         ],
         width: 11.0,
       },
-      // Overpass 3: Sweeps over South Back Return
       {
         pts: [
           [-68, 12.4, 152],
@@ -3231,13 +3248,13 @@ export class RacingEngine {
 
     const overpassDeckMat = new THREE.MeshStandardMaterial({
       color: 0xa1a8b3,
-      roughness: 0.82,
-      metalness: 0.08,
+      roughness: 0.78,
+      metalness: 0.1,
     });
     const overpassUnderMat = new THREE.MeshStandardMaterial({
       color: 0x475569,
-      roughness: 0.88,
-      metalness: 0.1,
+      roughness: 0.85,
+      metalness: 0.12,
     });
     const pierGeo = new THREE.CylinderGeometry(1.35, 1.55, 14.2, 12);
 
@@ -3261,7 +3278,6 @@ export class RacingEngine {
         slab.rotation.y = yaw;
         this.scene.add(slab);
 
-        // Highway side concrete parapet walls
         const sideWall = new THREE.Mesh(
           new THREE.BoxGeometry(0.55, 1.15, segLen),
           overpassUnderMat
@@ -3276,7 +3292,6 @@ export class RacingEngine {
         sideWallR.position.set(mid.x - leftX, mid.y + 1.15, mid.z - leftZ);
         this.scene.add(sideWallR);
 
-        // Place support piers every 5th segment if completely clear of all streets & shortcuts
         if (i % 5 === 2 && isClearOfRoads(mid.x, mid.z, 5.5, 4.5)) {
           const pier = new THREE.Mesh(pierGeo, overpassUnderMat);
           pier.position.set(mid.x, mid.y * 0.5, mid.z);
@@ -3285,11 +3300,10 @@ export class RacingEngine {
       }
     }
 
-    // 11. ILLUMINATED NIGHTTIME DOWNTOWN SKYSCRAPERS & CITY BLOCKS (Lit Windows + Neon Crowns)
+    // 11. CITY ARCHITECTURE: Daylight Downtown Blocks
     const nightGlass = createNightBuildingTextures('glass', maxAniso);
     const nightSteel = createNightBuildingTextures('steel', maxAniso);
     const nightConcrete = createNightBuildingTextures('concrete', maxAniso);
-
     const buildingMats = [
       new THREE.MeshStandardMaterial({
         map: nightGlass.map,
@@ -3307,12 +3321,14 @@ export class RacingEngine {
         metalness: 0.1,
       }),
     ];
-    const roofCapMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.65, metalness: 0.15 });
+    const roofCapMat = new THREE.MeshStandardMaterial({
+      color: 0x94a3b8,
+      roughness: 0.65,
+      metalness: 0.15,
+    });
 
-    // Generate dense urban city blocks around and inside the street circuit with strict clearance
     const buildingSpecs: Array<{ x: number; z: number; w: number; d: number; h: number; matIdx: number; yaw: number }> = [];
 
-    // Signature downtown towers lining the Start/Finish straightaway for dramatic NFS sightlines
     const heroTowers: Array<[number, number, number, number, number, number]> = [
       [-36, -15, 22, 24, 72, 0],
       [-38, -95, 24, 22, 88, 1],
@@ -3331,7 +3347,6 @@ export class RacingEngine {
       }
     }
 
-    // Procedural city grid fill across the metropolitan district
     for (let gx = -180; gx <= 360; gx += 34) {
       for (let gz = -330; gz <= 340; gz += 34) {
         const hash = Math.abs(Math.sin(gx * 12.9898 + gz * 78.233) * 43758.5453);
@@ -3341,7 +3356,6 @@ export class RacingEngine {
         const bx = gx + jitterX;
         const bz = gz + jitterZ;
 
-        // Keep city center compact and dramatic
         const distCenter = Math.hypot(bx - 95, bz);
         if (distCenter > 375) continue;
 
@@ -3351,7 +3365,6 @@ export class RacingEngine {
 
         if (!isClearOfRoads(bx, bz, clearance, clearance)) continue;
 
-        // Avoid overlapping hero towers
         let overlaps = false;
         for (const existing of buildingSpecs) {
           if (Math.hypot(bx - existing.x, bz - existing.z) < (Math.max(bw, bd) + Math.max(existing.w, existing.d)) * 0.52) {
@@ -3361,14 +3374,13 @@ export class RacingEngine {
         }
         if (overlaps) continue;
 
-        const tallBias = distCenter < 220 ? 1.15 : 0.85;
-        const bh = (22 + (Math.floor(hash * 997) % 68)) * tallBias;
+        const tallBias = distCenter < 220 ? 1.15 : 0.78;
+        const bh = (22 + (Math.floor(hash * 997) % 58)) * tallBias;
         const matIdx = Math.floor(hash * 17) % 3;
         buildingSpecs.push({ x: bx, z: bz, w: bw, d: bd, h: bh, matIdx, yaw: 0 });
       }
     }
 
-    // Build city buildings using 3 InstancedMeshes (one per facade material) + 1 rooftop cap InstancedMesh
     const unitBox = new THREE.BoxGeometry(1, 1, 1);
     const byMat: Array<typeof buildingSpecs> = [[], [], []];
     for (const b of buildingSpecs) {
@@ -3406,7 +3418,7 @@ export class RacingEngine {
       this.scene.add(capInst);
     }
 
-    // 12. Distant Sunlit Metropolis Skyline Ring (Crisp Horizon Towers, Zero Night Glow)
+    // 12. Distant Horizon Skyline Ring
     const skylineCount = 38;
     const skylineMat = new THREE.MeshStandardMaterial({
       map: nightGlass.map,
@@ -4309,7 +4321,7 @@ export class RacingEngine {
             this.pVz = clampPost.vz;
           }
         }
-      } else {
+      } else if (!this.freeRoam) {
         const dxOpp = this.px - this.oppX;
         const dzOpp = this.pz - this.oppZ;
         const distOpp = Math.hypot(dxOpp, dzOpp);
@@ -4376,7 +4388,7 @@ export class RacingEngine {
           }
           this.pLapStartMs = nowMs;
 
-          if (this.pLap >= this.totalLaps) {
+          if (!this.freeRoam && this.pLap >= this.totalLaps) {
             this.pTotalProgress = this.totalLaps;
             if (!this.pFinished) {
               this.pFinished = true;
@@ -4427,8 +4439,9 @@ export class RacingEngine {
       isActivelyDrifting || hardBrakingMarks || wallImpactSpeed > 3
     );
 
-    // Emit Golden Titanium Underbody Sparks (high speed, curbs, hard braking, OR wall/car scrapes!)
     const speedKmhNow = Math.round(this.pSpeed * 3.6);
+
+    // Emit Golden Titanium Underbody Sparks (high speed, curbs, hard braking, OR wall/car scrapes!)
     if (
       this.gameMode === 'f1' &&
       !this.pAirborne &&
@@ -4778,6 +4791,10 @@ export class RacingEngine {
       return;
     }
 
+    if (this.freeRoam) {
+      return;
+    }
+
     if (this.soloAiOpponent) {
       if (this.raceStarted && this.oppAiLap <= this.totalLaps) {
         const samples = this.circuit.samples;
@@ -4879,19 +4896,19 @@ export class RacingEngine {
       rig.rainLightMat.emissiveIntensity = blinkOn ? (braking ? 6.5 : 4.2) : 0.45;
     }
 
-    rig.brakeLightMat.emissiveIntensity = braking ? 6.4 : 1.55;
+    rig.brakeLightMat.emissiveIntensity = braking ? 7.8 : 1.55;
     rig.nitroFlames.visible = nitroActive;
     if (nitroActive) {
       for (const m of rig.nitroOuterMeshes) {
-        m.scale.set(0.9 + Math.random() * 0.22, 0.9 + Math.random() * 0.22, 0.95 + Math.random() * 0.65);
+        m.scale.set(0.92 + Math.random() * 0.25, 0.92 + Math.random() * 0.25, 1.05 + Math.random() * 0.7);
       }
       for (const m of rig.nitroInnerMeshes) {
-        m.scale.set(1, 1, 0.85 + Math.random() * 0.45);
+        m.scale.set(1, 1, 0.9 + Math.random() * 0.5);
       }
       if (rig.nitroLight) {
-        rig.nitroLight.intensity = 22 + Math.random() * 14;
+        rig.nitroLight.intensity = 28 + Math.random() * 16;
       }
-      rig.underglowMat.opacity = 0.46;
+      rig.underglowMat.opacity = 0.42;
     } else {
       if (rig.nitroLight) {
         rig.nitroLight.intensity = 0;
@@ -4925,11 +4942,14 @@ export class RacingEngine {
       this._camDesired.set(this.px - fx * 0.42, 1.62 + this.py, this.pz - fz * 0.42);
       this._camLookTarget.set(this.px + fx * 22, 0.95 + this.py, this.pz + fz * 22);
     } else {
-      // Low, responsive F1 chase cam with dynamic pull-back and ERS warp
       const camDist = 6.75 + speedRatio * 1.15 - (this.pNitroActive ? 0.5 : 0);
       const camHeight = 2.55 + speedRatio * 0.28 + this.py * 0.88;
       this._camDesired.set(this.px - fx * camDist, camHeight, this.pz - fz * camDist);
-      this._camLookTarget.set(this.px + fx * 13, 1.15 + this.py * 0.75, this.pz + fz * 13);
+      this._camLookTarget.set(
+        this.px + fx * 13,
+        1.15 + this.py * 0.75,
+        this.pz + fz * 13
+      );
     }
 
     // High-speed & ERS turbo chassis vibration
@@ -4960,8 +4980,8 @@ export class RacingEngine {
       this.cameraMode === 'topdown'
         ? 54 + Math.min(1, speedRatio) * 5
         : this.pNitroActive
-          ? 86
-          : 62 + Math.min(1, speedRatio) * 11;
+          ? 88
+          : 62 + Math.min(1, speedRatio) * 12;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7.2, dt);
       this.camera.updateProjectionMatrix();
@@ -4971,9 +4991,9 @@ export class RacingEngine {
       this.cameraMode === 'topdown'
         ? 0
         : this.pNitroActive
-          ? 0.78
+          ? 0.85
           : speedRatio > 0.74
-            ? (speedRatio - 0.74) * 0.5
+            ? (speedRatio - 0.74) * 0.52
             : 0;
     this.pMotionBlur = THREE.MathUtils.damp(this.pMotionBlur, targetBlur, 6.5, dt);
     if (this.motionBlurPass) {
@@ -5137,10 +5157,10 @@ export class RacingEngine {
         Math.max(0, Math.round(this.pTotalProgress * this.circuit.totalLength))
       );
 
-      let livePosition = this.pTotalProgress >= this.oppProgress ? 1 : 2;
-      let totalRacers = 2;
+      let livePosition = this.freeRoam ? 1 : this.pTotalProgress >= this.oppProgress ? 1 : 2;
+      let totalRacers = this.freeRoam ? 1 : 2;
       let racersSnapshot: RaceRacerSnapshot[] | undefined;
-      let leaderOppProgress = this.oppProgress;
+      let leaderOppProgress = this.freeRoam ? 0 : this.oppProgress;
 
       if (this.multiplayerGrid && this.localGridConfig) {
         const list: RaceRacerSnapshot[] = [

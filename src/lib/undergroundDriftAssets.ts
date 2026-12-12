@@ -1464,18 +1464,51 @@ export class TireSmokeSystem {
   }
 
   public emitFromRearTires(
-    _carX: number,
-    _carY: number,
-    _carZ: number,
-    _heading: number,
-    _carVx: number,
-    _carVz: number,
-    _intensity: number,
-    _dt: number,
-    _tintHex = 0xdbe4f0
+    carX: number,
+    carY: number,
+    carZ: number,
+    heading: number,
+    carVx: number,
+    carVz: number,
+    intensity: number,
+    dt: number,
+    tintHex = 0xdbe6f4
   ) {
-    // Tire smoke completely disabled for crystal-clear visibility in both F1 and Underground Drift modes
-    return;
+    if (intensity <= 0.04) return;
+    this.emitAccum += dt * (28 + intensity * 68);
+
+    const fx = Math.sin(heading);
+    const fz = Math.cos(heading);
+    const rx = Math.cos(heading);
+    const rz = -Math.sin(heading);
+
+    while (this.emitAccum >= 1) {
+      this.emitAccum -= 1;
+      for (const side of [-1, 1]) {
+        const p = this.particles[this.cursor];
+        this.cursor = (this.cursor + 1) % this.particles.length;
+
+        const jitterBack = Math.random() * 0.6;
+        const wx = carX - fx * (1.72 + jitterBack) + rx * side * (0.94 + (Math.random() - 0.5) * 0.22);
+        const wz = carZ - fz * (1.72 + jitterBack) + rz * side * (0.94 + (Math.random() - 0.5) * 0.22);
+
+        p.active = true;
+        p.maxLife = 0.34 + Math.random() * 0.28 + intensity * 0.16;
+        p.life = p.maxLife;
+        p.vx = carVx * 0.24 - fx * (3.5 + intensity * 5.2) + rx * side * (0.85 + Math.random() * 1.45);
+        p.vy = 0.72 + Math.random() * 0.95 + intensity * 0.75;
+        p.vz = carVz * 0.24 - fz * (3.5 + intensity * 5.2) + rz * side * (0.85 + Math.random() * 1.45);
+        p.baseScale = 0.72 + intensity * 0.46;
+        p.growRate = 2.0 + intensity * 2.1;
+
+        p.sprite.position.set(wx, Math.max(0.26, carY + 0.24 + Math.random() * 0.14), wz);
+        p.sprite.scale.set(p.baseScale, p.baseScale * 0.85, 1);
+        const mat = p.sprite.material as THREE.SpriteMaterial;
+        mat.color.setHex(tintHex);
+        mat.opacity = 0.26 + intensity * 0.18;
+        p.sprite.visible = true;
+      }
+    }
   }
 
   public update(dt: number) {
@@ -1492,14 +1525,16 @@ export class TireSmokeSystem {
       p.sprite.position.x += p.vx * dt;
       p.sprite.position.y += p.vy * dt;
       p.sprite.position.z += p.vz * dt;
-      p.vx *= Math.exp(-2.2 * dt);
-      p.vz *= Math.exp(-2.2 * dt);
-      p.vy *= Math.exp(-1.1 * dt);
+      p.vx *= Math.exp(-2.8 * dt);
+      p.vz *= Math.exp(-2.8 * dt);
+      p.vy *= Math.exp(-1.5 * dt);
 
       const scale = p.baseScale + age * p.growRate;
-      p.sprite.scale.set(scale, scale, 1);
+      p.sprite.scale.set(scale * 1.15, scale * 0.86, 1);
       const mat = p.sprite.material as THREE.SpriteMaterial;
-      mat.opacity = Math.sin((1 - age) * Math.PI * 0.5) * 0.48;
+      const fadeIn = Math.min(1, age * 5.5);
+      const fadeOut = Math.sin((1 - age) * Math.PI * 0.5);
+      mat.opacity = fadeIn * fadeOut * 0.34;
     }
   }
 
@@ -2406,4 +2441,3 @@ export class UnderbodySparksSystem {
     this.mat.dispose();
   }
 }
-

@@ -28,6 +28,12 @@ export interface RaceTopHudProps {
   multiplierDisplay: string;
   /** Whether this is a live cash PvP match vs Solo training */
   isRealMatch: boolean;
+  /** Discreet top-bar tag during free practice (e.g. "MODO TREINO") */
+  practiceTag?: string | null;
+  /** Sub-label for practice mode (e.g. "Pista Livre" or "Duelo de Treino") */
+  practiceSubLabel?: string;
+  /** Hide opponent progress bar in solo free-roam practice */
+  hideOpponentProgress?: boolean;
   /** Player & rival progress strip */
   myName: string;
   oppName: string;
@@ -83,6 +89,9 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
   prizeDisplay,
   multiplierDisplay,
   isRealMatch,
+  practiceTag = null,
+  practiceSubLabel = 'Treino Livre',
+  hideOpponentProgress = false,
   myName,
   oppName,
   myPct,
@@ -122,12 +131,18 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
               className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/15 bg-[#090B12]/92 px-2.5 text-xs font-bold text-slate-100 shadow-md transition-colors hover:bg-slate-800 active:scale-95 sm:h-10 sm:px-3"
             >
               <ArrowLeft className="h-4 w-4 shrink-0" />
-              <span className="text-[11px] sm:text-xs">{exitLabel}</span>
+              <span className="whitespace-nowrap text-[11px] sm:text-xs">{exitLabel}</span>
             </button>
+
+            {practiceTag && (
+              <span className="inline-flex h-9 items-center rounded-lg border border-amber-400/35 bg-[#090B12]/88 px-2.5 text-[10px] font-black tracking-[0.14em] text-amber-300 uppercase whitespace-nowrap sm:h-10">
+                {practiceTag}
+              </span>
+            )}
 
             <div className="flex h-9 items-center gap-2 rounded-lg border border-white/12 bg-[#090B12]/90 px-2.5 sm:h-10 md:hidden">
               <span className="font-mono text-xs font-black text-amber-400 tabular-nums">
-                {position}º/{totalRacers}
+                {hideOpponentProgress ? 'SOLO' : `${position}º/${totalRacers}`}
               </span>
               <span className="h-3.5 w-px bg-white/12" />
               <span className="font-mono text-[11px] font-bold text-slate-200 tabular-nums">
@@ -228,23 +243,29 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
                     TEMPO
                   </span>
                   <span className="hidden font-mono text-[10px] font-black text-amber-400 tabular-nums md:inline">
-                    {position}º/{totalRacers}
+                    {hideOpponentProgress ? 'SOLO' : `${position}º/${totalRacers}`}
                   </span>
                 </div>
                 <div className="mt-0.5 font-mono text-[15px] leading-none font-black tracking-tight text-white tabular-nums sm:text-2xl">
                   {formattedTime}
                 </div>
                 <div className="mt-1 truncate text-[9px] font-semibold text-slate-400 sm:text-[10px]">
-                  Posição <span className="font-mono font-bold text-amber-300">{position}º</span> de {totalRacers}
+                  {hideOpponentProgress ? (
+                    <span>Pista Livre</span>
+                  ) : (
+                    <>
+                      Posição <span className="font-mono font-bold text-amber-300">{position}º</span> de {totalRacers}
+                    </>
+                  )}
                 </div>
               </div>
 
-              {/* 4. MULTIPLICADOR / PRÊMIO ATUAL */}
+              {/* 4. PRÊMIO (VALENDO) OU MODO TREINO */}
               <div className="flex flex-col justify-between bg-emerald-500/[0.06] px-2 py-1.5 sm:px-3.5 sm:py-2">
                 <div className="flex items-center justify-between gap-1">
                   <span className="flex items-center gap-1 text-[9px] font-bold tracking-[0.12em] text-emerald-300/90 uppercase sm:text-[10px]">
                     <Trophy className="hidden h-3 w-3 text-amber-400 sm:inline" />
-                    {isRealMatch ? 'PRÊMIO' : 'MULT.'}
+                    {isRealMatch ? 'PRÊMIO' : 'TREINO'}
                   </span>
                   <span className="font-mono text-[10px] font-black text-amber-300 tabular-nums sm:text-[11px]">
                     {multiplierDisplay}
@@ -254,7 +275,7 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
                   {prizeDisplay}
                 </div>
                 <div className="mt-1 truncate text-[9px] font-semibold text-slate-400 sm:text-[10px]">
-                  {isRealMatch ? 'Prêmio PvP' : 'Treino Livre'}
+                  {isRealMatch ? 'Prêmio PvP' : practiceSubLabel}
                 </div>
               </div>
             </div>
@@ -320,25 +341,27 @@ export const RaceTopHud: React.FC<RaceTopHudProps> = ({
             </div>
           )}
 
-          {/* Ultra-Slim Head-to-Head Track Progress Bar */}
-          <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-white/10 bg-[#090B12]/88 px-2.5 py-1">
-            <span className="max-w-[96px] truncate text-[10px] font-bold text-rose-300 sm:max-w-[140px]">
-              {myName}
-            </span>
-            <div className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-white/10">
-              <div
-                className="absolute inset-y-0 left-0 rounded-full bg-sky-400/75 transition-all duration-100"
-                style={{ width: `${clampedOppPct}%` }}
-              />
-              <div
-                className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-amber-400 to-rose-500 transition-all duration-100"
-                style={{ width: `${clampedMyPct}%` }}
-              />
+          {/* Ultra-Slim Track Progress Bar */}
+          {!hideOpponentProgress && (
+            <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-white/10 bg-[#090B12]/88 px-2.5 py-1">
+              <span className="max-w-[96px] truncate text-[10px] font-bold text-rose-300 sm:max-w-[140px]">
+                {myName}
+              </span>
+              <div className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-white/10">
+                <div
+                  className="absolute inset-y-0 left-0 rounded-full bg-sky-400/75 transition-all duration-100"
+                  style={{ width: `${clampedOppPct}%` }}
+                />
+                <div
+                  className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-amber-400 to-rose-500 transition-all duration-100"
+                  style={{ width: `${clampedMyPct}%` }}
+                />
+              </div>
+              <span className="max-w-[96px] truncate text-right text-[10px] font-bold text-sky-300 sm:max-w-[140px]">
+                {oppName}
+              </span>
             </div>
-            <span className="max-w-[96px] truncate text-right text-[10px] font-bold text-sky-300 sm:max-w-[140px]">
-              {oppName}
-            </span>
-          </div>
+          )}
         </div>
 
         {/* Desktop Right Cluster: Audio Toggle + Optional Minimap */}
