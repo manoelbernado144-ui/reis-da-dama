@@ -21,6 +21,7 @@ import {
 export type MatchEntryGameId =
   | 'dama'
   | 'damas_turcas'
+  | 'ludo'
   | 'velha'
   | 'xadrez'
   | 'corrida'

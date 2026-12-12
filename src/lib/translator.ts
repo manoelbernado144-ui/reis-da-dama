@@ -14,19 +14,19 @@ export interface SupportedLanguageMeta {
 export const SUPPORTED_LANGUAGES: SupportedLanguageMeta[] = [
   { code: 'pt', countryCode: 'BR', countryName: 'Brasil', defaultCurrency: 'BRL', flag: '🇧🇷', label: 'Português (Brasil)', shortLabel: 'PT', dir: 'ltr' },
   { code: 'en', countryCode: 'US', countryName: 'USA / International', defaultCurrency: 'USD', flag: '🇺🇸', label: 'English (USA)', shortLabel: 'EN', dir: 'ltr' },
-  { code: 'es', countryCode: 'ES', countryName: 'España / LatAm', defaultCurrency: 'USD', flag: '🇪🇸', label: 'Español', shortLabel: 'ES', dir: 'ltr' },
-  { code: 'fr', countryCode: 'FR', countryName: 'France', defaultCurrency: 'USD', flag: '🇫🇷', label: 'Français', shortLabel: 'FR', dir: 'ltr' },
-  { code: 'de', countryCode: 'DE', countryName: 'Deutschland', defaultCurrency: 'USD', flag: '🇩🇪', label: 'Deutsch', shortLabel: 'DE', dir: 'ltr' },
-  { code: 'it', countryCode: 'IT', countryName: 'Italia', defaultCurrency: 'USD', flag: '🇮🇹', label: 'Italiano', shortLabel: 'IT', dir: 'ltr' },
+  { code: 'es', countryCode: 'ES', countryName: 'España / LatAm', defaultCurrency: 'EUR', flag: '🇪🇸', label: 'Español', shortLabel: 'ES', dir: 'ltr' },
+  { code: 'fr', countryCode: 'FR', countryName: 'France', defaultCurrency: 'EUR', flag: '🇫🇷', label: 'Français', shortLabel: 'FR', dir: 'ltr' },
+  { code: 'de', countryCode: 'DE', countryName: 'Deutschland', defaultCurrency: 'EUR', flag: '🇩🇪', label: 'Deutsch', shortLabel: 'DE', dir: 'ltr' },
+  { code: 'it', countryCode: 'IT', countryName: 'Italia', defaultCurrency: 'EUR', flag: '🇮🇹', label: 'Italiano', shortLabel: 'IT', dir: 'ltr' },
   { code: 'ru', countryCode: 'RU', countryName: 'Россия', defaultCurrency: 'USD', flag: '🇷🇺', label: 'Русский', shortLabel: 'RU', dir: 'ltr' },
   { code: 'zh', countryCode: 'CN', countryName: '中国', defaultCurrency: 'USD', flag: '🇨🇳', label: '中文', shortLabel: 'ZH', dir: 'ltr' },
-  { code: 'ja', countryCode: 'JP', countryName: '日本', defaultCurrency: 'USD', flag: '🇯🇵', label: '日本語', shortLabel: 'JA', dir: 'ltr' },
+  { code: 'ja', countryCode: 'JP', countryName: '日本', defaultCurrency: 'JPY', flag: '🇯🇵', label: '日本語', shortLabel: 'JA', dir: 'ltr' },
   { code: 'ko', countryCode: 'KR', countryName: '대한민국', defaultCurrency: 'USD', flag: '🇰🇷', label: '한국어', shortLabel: 'KO', dir: 'ltr' },
   { code: 'ar', countryCode: 'SA', countryName: 'العربية', defaultCurrency: 'USD', flag: '🇸🇦', label: 'العربية', shortLabel: 'AR', dir: 'rtl' },
   { code: 'hi', countryCode: 'IN', countryName: 'India', defaultCurrency: 'USD', flag: '🇮🇳', label: 'हिन्दी', shortLabel: 'HI', dir: 'ltr' },
   { code: 'tr', countryCode: 'TR', countryName: 'Türkiye', defaultCurrency: 'USD', flag: '🇹🇷', label: 'Türkçe', shortLabel: 'TR', dir: 'ltr' },
-  { code: 'nl', countryCode: 'NL', countryName: 'Nederland', defaultCurrency: 'USD', flag: '🇳🇱', label: 'Nederlands', shortLabel: 'NL', dir: 'ltr' },
-  { code: 'pl', countryCode: 'PL', countryName: 'Polska', defaultCurrency: 'USD', flag: '🇵🇱', label: 'Polski', shortLabel: 'PL', dir: 'ltr' },
+  { code: 'nl', countryCode: 'NL', countryName: 'Nederland', defaultCurrency: 'EUR', flag: '🇳🇱', label: 'Nederlands', shortLabel: 'NL', dir: 'ltr' },
+  { code: 'pl', countryCode: 'PL', countryName: 'Polska', defaultCurrency: 'EUR', flag: '🇵🇱', label: 'Polski', shortLabel: 'PL', dir: 'ltr' },
   { code: 'uk', countryCode: 'UA', countryName: 'Україна', defaultCurrency: 'USD', flag: '🇺🇦', label: 'Українська', shortLabel: 'UK', dir: 'ltr' },
 ];
 
@@ -49,8 +49,84 @@ export function getLangFromCountryCode(countryCode: string | null | undefined): 
     return 'es';
   }
   if (['PT', 'AO', 'MZ', 'CV'].includes(upper)) return 'pt';
-  if (['GB', 'CA', 'AU', 'NZ', 'IE', 'INTL'].includes(upper)) return 'en';
+  if (['GB', 'UK', 'CA', 'AU', 'NZ', 'IE', 'EU', 'INTL'].includes(upper)) return 'en';
+  if (upper === 'CH') return 'de';
   return null;
+}
+
+export function getCountryForCurrency(currency: CurrencyCode): string {
+  switch (currency) {
+    case 'BRL':
+      return 'BR';
+    case 'USD':
+      return 'US';
+    case 'EUR':
+      return 'EU';
+    case 'GBP':
+      return 'GB';
+    case 'ARS':
+      return 'AR';
+    case 'MXN':
+      return 'MX';
+    case 'CAD':
+      return 'CA';
+    case 'AUD':
+      return 'AU';
+    case 'CLP':
+      return 'CL';
+    case 'COP':
+      return 'CO';
+    case 'PEN':
+      return 'PE';
+    case 'JPY':
+      return 'JP';
+    case 'CHF':
+      return 'CH';
+    default:
+      return 'US';
+  }
+}
+
+export function getLangForCurrency(
+  currency: CurrencyCode,
+  currentLang?: LangCode,
+): LangCode {
+  switch (currency) {
+    case 'BRL':
+      return 'pt';
+    case 'USD':
+    case 'GBP':
+    case 'CAD':
+    case 'AUD':
+      return 'en';
+    case 'ARS':
+    case 'MXN':
+    case 'CLP':
+    case 'COP':
+    case 'PEN':
+      return 'es';
+    case 'JPY':
+      return 'ja';
+    case 'CHF':
+      if (currentLang === 'de' || currentLang === 'fr' || currentLang === 'it') {
+        return currentLang;
+      }
+      return 'de';
+    case 'EUR':
+      if (
+        currentLang === 'es' ||
+        currentLang === 'fr' ||
+        currentLang === 'de' ||
+        currentLang === 'it' ||
+        currentLang === 'nl' ||
+        currentLang === 'pl'
+      ) {
+        return currentLang;
+      }
+      return 'en';
+    default:
+      return 'en';
+  }
 }
 
 export function makePlayerAvatar(

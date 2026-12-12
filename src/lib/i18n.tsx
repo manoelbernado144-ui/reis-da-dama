@@ -1,9 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import type { LangCode, OnlineGameType, PlayMode, User } from '../types';
+import type { CurrencyCode, LangCode, OnlineGameType, PlayMode, User } from '../types';
+import { isSupportedCurrencyCode } from './format';
 import { saveUserLocalePreferencesToSupabase } from './supabase';
 import { TRANSLATIONS } from './translations';
 import {
   SUPPORTED_LANGUAGES,
+  getLangForCurrency,
   getLangFromCountryCode,
   getLangMeta,
   isValidLangCode,
@@ -15,6 +17,7 @@ export const LANGUAGE_OPTIONS: LanguageOption[] = SUPPORTED_LANGUAGES;
 
 const LANG_STORAGE_KEY = 'reis_da_dama_lang';
 const COUNTRY_STORAGE_KEY = 'reis_da_dama_country';
+const CURRENCY_STORAGE_KEY = 'reis_da_dama_currency';
 const AUTO_TRANSLATE_STORAGE_KEY = 'reis_da_dama_auto_translate';
 
 function getSavedLang(): LangCode {
@@ -25,6 +28,10 @@ function getSavedLang(): LangCode {
     const savedCountry = window.localStorage.getItem(COUNTRY_STORAGE_KEY);
     const byCountry = getLangFromCountryCode(savedCountry);
     if (byCountry) return byCountry;
+    const savedCurrency = window.localStorage.getItem(CURRENCY_STORAGE_KEY);
+    if (isSupportedCurrencyCode(savedCurrency)) {
+      return getLangForCurrency(savedCurrency);
+    }
     if (typeof navigator !== 'undefined') {
       const rawBrowser =
         (Array.isArray(navigator.languages) && navigator.languages.find((l) => typeof l === 'string' && l.trim())) ||
@@ -61,6 +68,8 @@ export function formatGameNameByLang(
   if (gameType === 'domino') return dict['games.domino.short'] || TRANSLATIONS.en['games.domino.short'];
   if (gameType === 'truco') return dict['games.truco.short'] || TRANSLATIONS.en['games.truco.short'];
   if (gameType === 'f1') return dict['games.f1.short'] || TRANSLATIONS.en['games.f1.short'];
+  if (gameType === 'ww2_fps') return dict['games.ww2_fps.short'] || TRANSLATIONS.en['games.ww2_fps.short'];
+  if (gameType === 'ludo') return dict['games.ludo.short'] || TRANSLATIONS.en['games.ludo.short'];
   if (gameType === 'damas_turcas') {
     return dict['games.damas_turcas.short'] || TRANSLATIONS.en['games.damas_turcas.short'];
   }
@@ -95,7 +104,12 @@ interface I18nContextValue {
   currentOption: LanguageOption;
   autoTranslate: boolean;
   setAutoTranslate: (enabled: boolean) => void;
-  setLanguage: (nextLang: LangCode, token?: string | null) => Promise<void>;
+  setLanguage: (
+    nextLang: LangCode,
+    token?: string | null,
+    overrideCurrency?: CurrencyCode,
+    overrideCountryCode?: string,
+  ) => Promise<void>;
   syncLanguageFromUser: (user: User | null) => void;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }
@@ -126,25 +140,36 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  const setLanguage = useCallback(async (nextLang: LangCode, _token?: string | null) => {
-    if (!isValidLangCode(nextLang)) return;
-    const meta = getLangMeta(nextLang);
-    setLang(nextLang);
-    try {
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(LANG_STORAGE_KEY, nextLang);
-        window.localStorage.setItem(COUNTRY_STORAGE_KEY, meta.countryCode);
+  const setLanguage = useCallback(
+    async (
+      nextLang: LangCode,
+      _token?: string | null,
+      overrideCurrency?: CurrencyCode,
+      overrideCountryCode?: string,
+    ) => {
+      if (!isValidLangCode(nextLang)) return;
+      const meta = getLangMeta(nextLang);
+      const resolvedCountry = (overrideCountryCode || meta.countryCode).toUpperCase();
+      const resolvedCurrency = overrideCurrency || meta.defaultCurrency;
+      setLang(nextLang);
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(LANG_STORAGE_KEY, nextLang);
+          window.localStorage.setItem(COUNTRY_STORAGE_KEY, resolvedCountry);
+          window.localStorage.setItem(CURRENCY_STORAGE_KEY, resolvedCurrency);
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
-    }
-    // Persist language + country + default currency to Supabase Auth & profiles if logged in
-    void saveUserLocalePreferencesToSupabase({
-      lang: nextLang,
-      countryCode: meta.countryCode,
-      currency: meta.defaultCurrency,
-    });
-  }, []);
+      // Persist language + country + active currency to Supabase Auth & profiles if logged in
+      void saveUserLocalePreferencesToSupabase({
+        lang: nextLang,
+        countryCode: resolvedCountry,
+        currency: resolvedCurrency,
+      });
+    },
+    [],
+  );
 
   const syncLanguageFromUser = useCallback((user: User | null) => {
     if (!user) return;

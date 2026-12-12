@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Bell, Check, Coins, Globe, X } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
-import { SUPPORTED_CURRENCIES, getCurrencyFlag } from '../lib/format';
+import { SUPPORTED_CURRENCIES, getCurrencyFlag, getCurrencySymbol } from '../lib/format';
 import { LANGUAGE_OPTIONS, useI18n } from '../lib/i18n';
-import { saveUserLocalePreferencesToSupabase } from '../lib/supabase';
+import { getCountryForCurrency, getLangForCurrency } from '../lib/translator';
 import type { CurrencyCode, LangCode } from '../types';
 
 export interface HeaderAlertItem {
@@ -27,10 +27,6 @@ interface HeaderBellGlobeControlsProps {
   token?: string | null;
 }
 
-function currencySymbolForLang(code: LangCode): 'R$' | 'US$' {
-  return code === 'pt' ? 'R$' : 'US$';
-}
-
 export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = ({
   alertCount,
   alerts,
@@ -43,11 +39,9 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
 }) => {
   const { lang, currentOption, setLanguage, t } = useI18n();
   const {
-    countryCode,
     currency,
     currencyFlag,
     currencySymbol,
-    setCurrencyPreference,
     setLocaleCurrency,
   } = useCurrency();
   const [openMenu, setOpenMenu] = useState<'none' | 'bell' | 'globe'>('none');
@@ -83,17 +77,15 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
   function handleSelectLanguage(code: LangCode) {
     const opt = LANGUAGE_OPTIONS.find((item) => item.code === code) || LANGUAGE_OPTIONS[0];
     setLocaleCurrency(opt.countryCode, opt.defaultCurrency);
-    void setLanguage(opt.code, token);
+    void setLanguage(opt.code, token, opt.defaultCurrency, opt.countryCode);
     setOpenMenu('none');
   }
 
   function handleSelectCurrency(nextCurr: CurrencyCode) {
-    setCurrencyPreference(nextCurr);
-    void saveUserLocalePreferencesToSupabase({
-      lang,
-      countryCode,
-      currency: nextCurr,
-    });
+    const nextLang = getLangForCurrency(nextCurr, lang);
+    const nextCountry = getCountryForCurrency(nextCurr);
+    setLocaleCurrency(nextCountry, nextCurr);
+    void setLanguage(nextLang, token, nextCurr, nextCountry);
     setOpenMenu('none');
   }
 
@@ -308,7 +300,7 @@ export const HeaderBellGlobeControls: React.FC<HeaderBellGlobeControlsProps> = (
           <div className="max-h-[260px] overflow-y-auto p-1.5">
             {LANGUAGE_OPTIONS.map((opt) => {
               const active = lang === opt.code;
-              const sym = currencySymbolForLang(opt.code);
+              const sym = getCurrencySymbol(opt.defaultCurrency);
               return (
                 <button
                   key={opt.code}

@@ -28,6 +28,7 @@ import {
 import { IncomingInviteAlert } from './components/IncomingInviteAlert';
 import { InviteModal } from './components/InviteModal';
 import { LanguageSettingsModal } from './components/LanguageSettingsModal';
+import { LudoGame } from './components/LudoGame';
 import { MyInvitesView } from './components/MyInvitesView';
 import { OnlinePlayersBar } from './components/OnlinePlayersBar';
 import { OpenRoomsHub } from './components/OpenRoomsHub';
@@ -156,6 +157,7 @@ const MODE_DOWNHILL_IMG = '/src/assets/images/mode_downhill_3d_1796263755901.jpg
 const MODE_DOMINO_IMG = '/src/assets/images/mode_domino_table_1796302359935.jpg';
 const MODE_TRUCO_IMG = '/src/assets/images/mode_truco_table_1796307604458.jpg';
 const MODE_WW2_FPS_IMG = '/src/assets/images/ww2_fps_battlefield_cover_1796702735121.jpg';
+const MODE_LUDO_IMG = '/src/assets/images/card_ludo_gold_1797033203875.jpg';
 const CREST_IMG = '/src/assets/images/crest_reis_dama_1795994181132.jpg';
 
 function isPathAdmin(): boolean {
@@ -343,10 +345,19 @@ const AppShell: React.FC<AppShellProps> = ({
       key: 'ww2_fps',
       imgKey: 'm13',
       imgSrc: MODE_WW2_FPS_IMG,
-      badge: 'FPS 3D · 1P Campanha & 2P Tela Dividida',
-      title: 'Frontline 1944 · FPS 3D',
-      desc: 'Tiro em primeira pessoa 3D estilo Medal of Honor na Normandia com PBR, mira de ferro, IA tática, Gamepad e modo 2 jogadores (P1/P2).',
-      cta: 'Jogar Frontline 1944',
+      badge: t('games.ww2_fps.badge'),
+      title: t('games.ww2_fps.title'),
+      desc: t('games.ww2_fps.desc'),
+      cta: t('games.ww2_fps.cta'),
+    },
+    {
+      key: 'ludo',
+      imgKey: 'm14',
+      imgSrc: MODE_LUDO_IMG,
+      badge: t('games.ludo.badge', { minStake: minStakeLabel }),
+      title: t('games.ludo.title'),
+      desc: t('games.ludo.desc'),
+      cta: t('games.ludo.cta'),
     },
     {
       key: 'dama',
@@ -679,7 +690,7 @@ const AppShell: React.FC<AppShellProps> = ({
               {!failedImages.hero && (
                 <img
                   src={HERO_IMG}
-                  alt="Rei dourado de xadrez e peças de dama em tabuleiro luxuoso"
+                  alt={t('hero.tagline')}
                   referrerPolicy="no-referrer"
                   onError={() => markImageFailed('hero')}
                   className="pointer-events-none absolute top-0 right-0 h-full w-full object-cover object-right opacity-95 sm:w-[78%] lg:w-[58%]"
@@ -718,7 +729,7 @@ const AppShell: React.FC<AppShellProps> = ({
                       <Wallet className="h-4 w-4 text-[#FACC15]" />
                       <span>
                         {t('hero.walletAction', {
-                          currency: currency === 'USD' ? 'US$ USD' : 'Pix R$',
+                          currency: currency === 'BRL' ? 'Pix R$' : `${currencySymbol} ${currency}`,
                         })}
                       </span>
                     </button>
@@ -824,24 +835,36 @@ const AppShell: React.FC<AppShellProps> = ({
               <div className="grid grid-cols-1 gap-4 rounded-xl border border-zinc-800 bg-[#0D0D0F] p-6 md:grid-cols-3">
                 <div>
                   <h3 className="font-display text-xl font-bold text-[#FACC15] uppercase">
-                    {t('wallet.stripDepositTitle', {
-                      min: formatMoney(200),
-                      max: formatMoney(500000),
-                    })}
+                    {t(
+                      currency === 'BRL' ? 'wallet.stripDepositTitle' : 'wallet.stripDepositTitleIntl',
+                      {
+                        min: minStakeLabel,
+                        max: formatMoney(500000),
+                      },
+                    )}
                   </h3>
                   <p className="mt-1 text-sm text-zinc-400">
-                    {t('wallet.stripDepositDesc', { zero: formatMoney(0) })}
+                    {t(
+                      currency === 'BRL' ? 'wallet.stripDepositDesc' : 'wallet.stripDepositDescIntl',
+                      { zero: formatMoney(0) },
+                    )}
                   </p>
                 </div>
                 <div>
                   <h3 className="font-display text-xl font-bold text-white uppercase">
-                    {t('wallet.stripWithdrawTitle', {
-                      min: currency === 'USD' ? formatUsdFromCents(1000) : formatMoney(1000),
-                      max: formatMoney(500000),
-                    })}
+                    {t(
+                      currency === 'BRL' ? 'wallet.stripWithdrawTitle' : 'wallet.stripWithdrawTitleIntl',
+                      {
+                        min: currency === 'USD' ? formatUsdFromCents(1000) : formatMoney(1000),
+                        max: formatMoney(500000),
+                      },
+                    )}
                   </h3>
                   <p className="mt-1 text-sm text-zinc-400">
-                    {t('wallet.stripWithdrawDesc', { currency: currencyNameShort })}
+                    {t(
+                      currency === 'BRL' ? 'wallet.stripWithdrawDesc' : 'wallet.stripWithdrawDescIntl',
+                      { currency: currencyNameShort },
+                    )}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2.5 md:justify-end">
@@ -1105,6 +1128,44 @@ const AppShell: React.FC<AppShellProps> = ({
                   setPlayMode('hub');
                 }}
                 onRequireLogin={requireLogin}
+                onOpenWallet={() => openWallet('deposit')}
+                onBalanceChanged={(newBalanceCents) =>
+                  setUser((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          balanceCents: newBalanceCents,
+                          saldoFichas: Math.round(newBalanceCents / 100),
+                        }
+                      : prev,
+                  )
+                }
+                onRefreshUser={refreshUser}
+              />
+            )}
+
+            {playMode === 'ludo' && (
+              <LudoGame
+                key="ludo-1v1-multiplayer"
+                user={user}
+                token={token}
+                autoJoinCode={
+                  pendingRoomAction?.gameType === 'ludo'
+                    ? (pendingRoomAction.joinCode ?? null)
+                    : null
+                }
+                autoCreateStakeCents={
+                  pendingRoomAction?.gameType === 'ludo'
+                    ? (pendingRoomAction.createStakeCents ?? null)
+                    : null
+                }
+                onAutoActionConsumed={() => setPendingRoomAction(null)}
+                onBack={() => {
+                  setPendingRoomAction(null);
+                  setPlayMode('hub');
+                }}
+                onRequireLogin={requireLogin}
+                onRequireRules={() => openRules(true)}
                 onOpenWallet={() => openWallet('deposit')}
                 onBalanceChanged={(newBalanceCents) =>
                   setUser((prev) =>
@@ -1497,6 +1558,7 @@ function AppContent() {
       const VALID_PLAY_MODES: ReadonlySet<string> = new Set([
         'dama',
         'damas_turcas',
+        'ludo',
         'velha',
         'xadrez',
         'corrida',
@@ -1508,6 +1570,7 @@ function AppContent() {
       ]);
       const VALID_ONLINE_WS_GAMES: ReadonlySet<string> = new Set([
         'dama',
+        'ludo',
         'velha',
         'xadrez',
         'corrida',

@@ -5,7 +5,7 @@ import { getInviteRemainingSeconds } from '../lib/roomInvitesSupabase';
 import { useSocial } from '../lib/socialContext';
 
 export const IncomingInviteAlert: React.FC = () => {
-  const { lang } = useI18n();
+  const { lang, t } = useI18n();
   const {
     activeIncomingInviteAlert,
     acceptRoomInvite,
@@ -62,7 +62,7 @@ export const IncomingInviteAlert: React.FC = () => {
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] font-extrabold tracking-wider text-[#FACC15] uppercase">
-                  Convite de Partida ao Vivo
+                  {t('inviteAlert.title')}
                 </span>
                 <span className="inline-flex items-center gap-1 rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-emerald-300 ring-1 ring-emerald-500/40">
                   <Clock className="h-3 w-3" />
@@ -71,12 +71,12 @@ export const IncomingInviteAlert: React.FC = () => {
               </div>
               <p className="mt-0.5 truncate text-sm font-extrabold text-white">
                 {activeIncomingInviteAlert.fromCountryFlag} {activeIncomingInviteAlert.fromUserName}{' '}
-                <span className="font-normal text-zinc-300">convidou você para</span>{' '}
+                <span className="font-normal text-zinc-300">{t('inviteAlert.invitedYouTo')}</span>{' '}
                 <span className="text-[#FACC15]">{gameName}</span>
               </p>
               {roomCode && (
                 <p className="mt-0.5 font-mono text-[11px] text-zinc-400">
-                  Sala ativa #{roomCode} · Válida por {remainingSeconds}s
+                  {t('inviteAlert.activeRoomMeta', { code: roomCode, seconds: remainingSeconds })}
                 </p>
               )}
             </div>
@@ -85,7 +85,7 @@ export const IncomingInviteAlert: React.FC = () => {
           <button
             type="button"
             onClick={dismissIncomingInviteAlert}
-            aria-label="Minimizar alerta"
+            aria-label={t('inviteAlert.minimize')}
             className="rounded-lg p-1 text-zinc-400 transition-colors hover:bg-zinc-900 hover:text-white"
           >
             <X className="h-4 w-4" />
@@ -100,7 +100,7 @@ export const IncomingInviteAlert: React.FC = () => {
             className="flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-black uppercase transition-colors hover:bg-emerald-400 disabled:opacity-60"
           >
             <Play className="h-4 w-4 fill-black" />
-            <span>{accepting ? 'Entrando na sala...' : 'Aceitar e Entrar'}</span>
+            <span>{accepting ? t('inviteAlert.entering') : t('inviteAlert.acceptEnter')}</span>
           </button>
           <button
             type="button"
@@ -109,7 +109,7 @@ export const IncomingInviteAlert: React.FC = () => {
             className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-red-500/50 bg-red-500/15 px-4 text-xs font-extrabold text-red-200 uppercase transition-colors hover:bg-red-500/25 disabled:opacity-60"
           >
             <X className="h-4 w-4" />
-            <span>Recusar</span>
+            <span>{t('inviteAlert.decline')}</span>
           </button>
         </div>
       </div>

@@ -67,6 +67,8 @@ const GAME_SLUG_LABELS: Record<string, string> = {
   downhill: 'Downhill 3D',
   domino: 'Dominó',
   truco: 'Truco',
+  ludo: 'Ludo 1x1',
+  ludo_1v1: 'Ludo 1x1',
 };
 
 export function formatGameSlugLabel(slug: string): string {

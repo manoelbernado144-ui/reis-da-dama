@@ -37,8 +37,8 @@ interface MyInvitesViewProps {
   onOpenInviteModal: () => void;
 }
 
-const GAME_CHOICES: OnlineGameType[] = ['dama', 'xadrez', 'velha', 'corrida', 'downhill', 'domino', 'truco'];
-const DIRECT_EMAIL_GAMES: InviteGameKey[] = ['dama', 'damas_turcas', 'velha', 'xadrez', 'f1', 'corrida', 'domino', 'truco'];
+const GAME_CHOICES: OnlineGameType[] = ['ludo', 'dama', 'xadrez', 'velha', 'corrida', 'downhill', 'domino', 'truco'];
+const DIRECT_EMAIL_GAMES: InviteGameKey[] = ['ludo', 'dama', 'damas_turcas', 'velha', 'xadrez', 'f1', 'corrida', 'domino', 'truco'];
 const ONLINE_GAME_SET = new Set<string>(GAME_CHOICES);
 
 export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
@@ -194,7 +194,11 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
       setPlayerPickerId(null);
       setRecentlyEmailed((prev) => ({ ...prev, [target.id]: true }));
       setEmailStatusNote(
-        `Convite de ${gameLabel} enviado para ${target.name} (notificação por e-mail traduzida para ${target.language.toUpperCase()}).`,
+        t('myInvites.emailSentNote', {
+          game: gameLabel,
+          name: target.name,
+          lang: target.language.toUpperCase(),
+        }),
       );
       window.setTimeout(() => {
         setRecentlyEmailed((prev) => ({ ...prev, [target.id]: false }));
@@ -335,7 +339,7 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
                   : effectiveStatus === 'declined'
                     ? t('myInvites.statusDeclined')
                     : effectiveStatus === 'expired'
-                      ? 'Expirado'
+                      ? t('myInvites.statusExpired')
                       : t('myInvites.statusPending');
 
               return (
@@ -385,7 +389,7 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
                             : t('myInvites.youInvitedFor', { game: gameName })}
                           {inv.roomCode ? (
                             <span className="ml-2 font-mono text-[11px] font-bold text-[#FACC15]">
-                              · Sala #{inv.roomCode}
+                              {t('myInvites.roomPrefix', { code: inv.roomCode })}
                             </span>
                           ) : null}
                         </p>
@@ -422,7 +426,7 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
                           className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-500 px-4 text-xs font-extrabold text-black uppercase transition-colors hover:bg-emerald-400"
                         >
                           <Play className="h-3.5 w-3.5 fill-black" />
-                          <span>Entrar na Sala #{inv.roomCode}</span>
+                          <span>{t('myInvites.enterRoomBtn', { code: inv.roomCode })}</span>
                         </button>
                       )}
 
@@ -471,10 +475,10 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
               <Mail className="h-5 w-5 text-[#FACC15]" />
               <div>
                 <h2 className="font-display text-xl font-extrabold tracking-wide text-white uppercase sm:text-2xl">
-                  Convidar Jogadores Online e Cadastrados
+                  {t('myInvites.directoryTitle')}
                 </h2>
                 <p className="text-xs text-zinc-400">
-                  O convite é enviado por e-mail automaticamente no idioma preferido de cada jogador.
+                  {t('myInvites.directorySubtitle')}
                 </p>
               </div>
             </div>
@@ -484,7 +488,7 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
               className="flex min-h-[36px] items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs font-bold text-zinc-200 hover:bg-zinc-900"
             >
               <RefreshCw className={`h-3.5 w-3.5 text-[#FACC15] ${loadingRegistered ? 'animate-spin' : ''}`} />
-              <span>Atualizar</span>
+              <span>{t('myInvites.refresh')}</span>
             </button>
           </div>
 
@@ -497,8 +501,8 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
           {combinedDirectory.length === 0 ? (
             <div className="mt-4 rounded-lg border border-zinc-800 bg-zinc-950 p-5 text-center text-xs text-zinc-400">
               {loadingRegistered
-                ? 'Carregando jogadores cadastrados...'
-                : 'Nenhum outro jogador cadastrado disponível no momento.'}
+                ? t('myInvites.directoryLoading')
+                : t('myInvites.directoryEmpty')}
             </div>
           ) : (
             <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -535,7 +539,7 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
                           <div className="truncate text-xs font-bold text-white">{player.name}</div>
                           <div className="mt-0.5 flex items-center gap-1.5 text-[10px]">
                             <span className={player.isOnline ? 'font-bold text-emerald-400' : 'text-zinc-400'}>
-                              {player.isOnline ? 'Online' : 'Cadastrado'}
+                              {player.isOnline ? t('myInvites.statusOnline') : t('myInvites.statusRegistered')}
                             </span>
                             <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono font-bold text-[#FACC15]">
                               {player.language.toUpperCase()}
@@ -554,7 +558,7 @@ export const MyInvitesView: React.FC<MyInvitesViewProps> = ({
                             : 'bg-[#FACC15] text-black hover:bg-[#EAB308]'
                         }`}
                       >
-                        {sentNow ? 'Enviado' : isSending ? '...' : 'Convidar'}
+                        {sentNow ? t('myInvites.sentBtn') : isSending ? '...' : t('myInvites.inviteBtn')}
                       </button>
                     </div>
 

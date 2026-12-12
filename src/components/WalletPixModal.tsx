@@ -29,10 +29,10 @@ import { getDateLocaleForLang, useI18n } from '../lib/i18n';
 import {
   confirmDepositInSupabaseForCurrentUser,
   reloadAuthenticatedUserProfileFromSupabase,
-  saveUserLocalePreferencesToSupabase,
   supabase,
   useSupabaseClient,
 } from '../lib/supabase';
+import { getCountryForCurrency, getLangForCurrency } from '../lib/translator';
 import type { CurrencyCode, PaymentMethod, User, WalletTransaction } from '../types';
 import { WHATSAPP_SUPPORT_URL, WhatsAppIcon } from './WhatsAppSupport';
 
@@ -203,9 +203,9 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
     formatMoney,
     formatNative,
     toBrlCents,
-    setCurrencyPreference,
+    setLocaleCurrency,
   } = useCurrency();
-  const { lang, t } = useI18n();
+  const { lang, setLanguage, t } = useI18n();
   const dateLocale = getDateLocaleForLang(lang);
   const sbClient = useSupabaseClient();
 
@@ -1285,12 +1285,10 @@ export const WalletPixModal: React.FC<WalletPixModalProps> = ({
                 value={currency}
                 onChange={(e) => {
                   const nextCurr = e.target.value as CurrencyCode;
-                  setCurrencyPreference(nextCurr);
-                  void saveUserLocalePreferencesToSupabase({
-                    lang,
-                    countryCode,
-                    currency: nextCurr,
-                  });
+                  const nextLang = getLangForCurrency(nextCurr, lang);
+                  const nextCountry = getCountryForCurrency(nextCurr);
+                  setLocaleCurrency(nextCountry, nextCurr);
+                  void setLanguage(nextLang, token, nextCurr, nextCountry);
                 }}
                 className="bg-transparent text-xs font-bold text-white focus:outline-none"
               >

@@ -1,9 +1,9 @@
 import React from 'react';
 import { Check, Coins, Globe, Languages, X } from 'lucide-react';
 import { useCurrency } from '../lib/currency';
-import { SUPPORTED_CURRENCIES } from '../lib/format';
+import { SUPPORTED_CURRENCIES, getCurrencySymbol } from '../lib/format';
 import { LANGUAGE_OPTIONS, useI18n } from '../lib/i18n';
-import { saveUserLocalePreferencesToSupabase } from '../lib/supabase';
+import { getCountryForCurrency, getLangForCurrency } from '../lib/translator';
 
 interface LanguageSettingsModalProps {
   open: boolean;
@@ -16,8 +16,8 @@ export const LanguageSettingsModal: React.FC<LanguageSettingsModalProps> = ({
   token,
   onClose,
 }) => {
-  const { lang, countryCode, setLanguage, autoTranslate, setAutoTranslate, t } = useI18n();
-  const { currency, exchangeRate, usdRates, setCurrencyPreference, setLocaleCurrency } = useCurrency();
+  const { lang, setLanguage, autoTranslate, setAutoTranslate, t } = useI18n();
+  const { currency, exchangeRate, usdRates, setLocaleCurrency } = useCurrency();
 
   if (!open) return null;
 
@@ -76,12 +76,10 @@ export const LanguageSettingsModal: React.FC<LanguageSettingsModalProps> = ({
                   key={opt.code}
                   type="button"
                   onClick={() => {
-                    setCurrencyPreference(opt.code);
-                    void saveUserLocalePreferencesToSupabase({
-                      lang,
-                      countryCode,
-                      currency: opt.code,
-                    });
+                    const nextLang = getLangForCurrency(opt.code, lang);
+                    const nextCountry = getCountryForCurrency(opt.code);
+                    setLocaleCurrency(nextCountry, opt.code);
+                    void setLanguage(nextLang, token, opt.code, nextCountry);
                   }}
                   className={`flex min-h-[44px] items-center justify-between rounded-xl border px-3 py-2 text-left transition-colors ${
                     active
@@ -133,7 +131,7 @@ export const LanguageSettingsModal: React.FC<LanguageSettingsModalProps> = ({
                 type="button"
                 onClick={() => {
                   setLocaleCurrency(opt.countryCode, opt.defaultCurrency);
-                  void setLanguage(opt.code, token);
+                  void setLanguage(opt.code, token, opt.defaultCurrency, opt.countryCode);
                 }}
                 className={`flex min-h-[48px] items-center justify-between rounded-xl border px-3.5 py-2 text-left transition-colors ${
                   active
@@ -162,7 +160,7 @@ export const LanguageSettingsModal: React.FC<LanguageSettingsModalProps> = ({
                       active ? 'bg-black/15 text-black' : 'bg-zinc-800 text-zinc-300'
                     }`}
                   >
-                    {opt.defaultCurrency === 'BRL' ? 'R$' : 'US$'}
+                    {getCurrencySymbol(opt.defaultCurrency)}
                   </span>
                   {active && <Check className="h-4 w-4" />}
                 </span>

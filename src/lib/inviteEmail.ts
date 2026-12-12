@@ -9,6 +9,7 @@ const notifiedRooms = new Set<string>();
 const DEFAULT_GAME_LABELS: Record<InviteGameKey, string> = {
   dama: 'Dama',
   damas_turcas: 'Damas Turcas',
+  ludo: 'Ludo 1x1',
   velha: 'Jogo da Velha',
   xadrez: 'Xadrez',
   f1: 'Fórmula 1',

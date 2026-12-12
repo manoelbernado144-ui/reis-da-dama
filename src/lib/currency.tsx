@@ -16,6 +16,7 @@ import {
   usdCentsToCurrencyCents,
 } from './format';
 import { supabase } from './supabase';
+import { getCountryForCurrency } from './translator';
 import type { CurrencyCode, User } from '../types';
 
 const CURRENCY_STORAGE_KEY = 'reis_da_dama_currency';
@@ -400,29 +401,13 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     saveCurrencyPreference(nextCurrency, nextCountry);
   }, []);
 
-  const setCurrencyPreference = useCallback(
-    (nextCurrency: CurrencyCode) => {
-      setManualOverride(true);
-      setCurrency(nextCurrency);
-      const nextCountry =
-        nextCurrency === 'BRL'
-          ? 'BR'
-          : countryCode === 'BR'
-            ? nextCurrency === 'EUR'
-              ? 'EU'
-              : nextCurrency === 'GBP'
-                ? 'GB'
-                : nextCurrency === 'ARS'
-                  ? 'AR'
-                  : nextCurrency === 'MXN'
-                    ? 'MX'
-                    : 'US'
-            : countryCode;
-      setCountryCode(nextCountry);
-      saveCurrencyPreference(nextCurrency, nextCountry);
-    },
-    [countryCode],
-  );
+  const setCurrencyPreference = useCallback((nextCurrency: CurrencyCode) => {
+    setManualOverride(true);
+    setCurrency(nextCurrency);
+    const nextCountry = getCountryForCurrency(nextCurrency);
+    setCountryCode(nextCountry);
+    saveCurrencyPreference(nextCurrency, nextCountry);
+  }, []);
 
   const setLocaleCurrency = useCallback((nextCountryCode: string, nextCurrency: CurrencyCode) => {
     const normalizedCountry =

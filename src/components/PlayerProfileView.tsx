@@ -18,7 +18,8 @@ import {
 import { useCurrency } from '../lib/currency';
 import { SUPPORTED_CURRENCIES, formatBrl } from '../lib/format';
 import { getDateLocaleForLang, useI18n } from '../lib/i18n';
-import { saveUserLocalePreferencesToSupabase, supabase } from '../lib/supabase';
+import { supabase } from '../lib/supabase';
+import { getCountryForCurrency, getLangForCurrency } from '../lib/translator';
 import type { CurrencyCode, MatchHistoryRecord, User } from '../types';
 import { BADGE_META, PlayerAvatar, PlayerBadge, normalizeBadgeTier } from './PlayerBadge';
 
@@ -104,8 +105,8 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
   onLogout,
   onOpenLanguageSettings,
 }) => {
-  const { currency, countryCode, setCurrencyPreference, formatMoney } = useCurrency();
-  const { lang, currentOption, t } = useI18n();
+  const { currency, setLocaleCurrency, formatMoney } = useCurrency();
+  const { lang, currentOption, setLanguage, t } = useI18n();
   const dateLocale = getDateLocaleForLang(lang);
   const [subTab, setSubTab] = useState<'perfil' | 'historico'>('perfil');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -467,12 +468,10 @@ export const PlayerProfileView: React.FC<PlayerProfileViewProps> = ({
                   value={currency}
                   onChange={(e) => {
                     const nextCurr = e.target.value as CurrencyCode;
-                    setCurrencyPreference(nextCurr);
-                    void saveUserLocalePreferencesToSupabase({
-                      lang,
-                      countryCode,
-                      currency: nextCurr,
-                    });
+                    const nextLang = getLangForCurrency(nextCurr, lang);
+                    const nextCountry = getCountryForCurrency(nextCurr);
+                    setLocaleCurrency(nextCountry, nextCurr);
+                    void setLanguage(nextLang, token, nextCurr, nextCountry);
                   }}
                   className="w-full rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] font-bold text-zinc-100 focus:border-[#FACC15] focus:outline-none"
                 >
