@@ -1,6 +1,17 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { CurrencyCode, LangCode, OnlineGameType, PlayMode, User } from '../types';
 import { isSupportedCurrencyCode } from './format';
+import {
+  LOCALE_AUTO_EVENT,
+  getSavedLocalCountry,
+  getSavedLocalCurrency,
+  getSavedLocalLang,
+  hasSavedLocalLocalePreference,
+  isManualLocalePreference,
+  persistLocaleToLocalStorage,
+  resolveInitialAutoLocaleOnce,
+  type ResolvedLocale,
+} from './ipGeoLocale';
 import { saveUserLocalePreferencesToSupabase } from './supabase';
 import { TRANSLATIONS } from './translations';
 import {
@@ -15,35 +26,35 @@ import {
 export type LanguageOption = SupportedLanguageMeta;
 export const LANGUAGE_OPTIONS: LanguageOption[] = SUPPORTED_LANGUAGES;
 
-const LANG_STORAGE_KEY = 'reis_da_dama_lang';
-const COUNTRY_STORAGE_KEY = 'reis_da_dama_country';
-const CURRENCY_STORAGE_KEY = 'reis_da_dama_currency';
 const AUTO_TRANSLATE_STORAGE_KEY = 'reis_da_dama_auto_translate';
 
 function getSavedLang(): LangCode {
-  if (typeof window === 'undefined') return 'pt';
+  if (typeof window === 'undefined') return 'en';
   try {
-    const saved = window.localStorage.getItem(LANG_STORAGE_KEY);
-    if (isValidLangCode(saved)) return saved;
-    const savedCountry = window.localStorage.getItem(COUNTRY_STORAGE_KEY);
+    const saved = getSavedLocalLang();
+    if (saved) return saved;
+    const savedCountry = getSavedLocalCountry();
     const byCountry = getLangFromCountryCode(savedCountry);
     if (byCountry) return byCountry;
-    const savedCurrency = window.localStorage.getItem(CURRENCY_STORAGE_KEY);
-    if (isSupportedCurrencyCode(savedCurrency)) {
+    const savedCurrency = getSavedLocalCurrency();
+    if (savedCurrency && isSupportedCurrencyCode(savedCurrency)) {
       return getLangForCurrency(savedCurrency);
     }
+    // Provisional first-paint guess while non-blocking IP detection resolves:
+    // only start in 'pt' if browser explicitly indicates pt-BR, otherwise default safely to 'en'
     if (typeof navigator !== 'undefined') {
       const rawBrowser =
         (Array.isArray(navigator.languages) && navigator.languages.find((l) => typeof l === 'string' && l.trim())) ||
         navigator.language ||
         '';
-      const browserBase = rawBrowser.trim().toLowerCase().split(/[-_]/)[0];
-      if (isValidLangCode(browserBase)) return browserBase;
+      if (rawBrowser.trim().toLowerCase().startsWith('pt-br')) {
+        return 'pt';
+      }
     }
   } catch {
     // ignore storage restriction
   }
-  return 'pt';
+  return 'en';
 }
 
 function getSavedAutoTranslate(): boolean {
@@ -130,6 +141,40 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [lang, currentOption.dir]);
 
+  // Non-blocking first-visit IP geolocation (shared with CurrencyProvider)
+  useEffect(() => {
+    let active = true;
+
+    const applyResolvedLocale = (resolved: ResolvedLocale | null) => {
+      if (!active || !resolved || isManualLocalePreference()) return;
+      if (isValidLangCode(resolved.lang)) {
+        setLang(resolved.lang);
+      }
+    };
+
+    const handleLocaleAutoEvent = (event: Event) => {
+      const detail = (event as CustomEvent<ResolvedLocale>).detail;
+      applyResolvedLocale(detail ?? null);
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener(LOCALE_AUTO_EVENT, handleLocaleAutoEvent);
+    }
+
+    if (!hasSavedLocalLocalePreference()) {
+      void resolveInitialAutoLocaleOnce().then((resolved) => {
+        applyResolvedLocale(resolved);
+      });
+    }
+
+    return () => {
+      active = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(LOCALE_AUTO_EVENT, handleLocaleAutoEvent);
+      }
+    };
+  }, []);
+
   const setAutoTranslate = useCallback((enabled: boolean) => {
     setAutoTranslateState(enabled);
     try {
@@ -153,15 +198,12 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const resolvedCountry = (overrideCountryCode || meta.countryCode).toUpperCase();
       const resolvedCurrency = overrideCurrency || meta.defaultCurrency;
       setLang(nextLang);
-      try {
-        if (typeof window !== 'undefined') {
-          window.localStorage.setItem(LANG_STORAGE_KEY, nextLang);
-          window.localStorage.setItem(COUNTRY_STORAGE_KEY, resolvedCountry);
-          window.localStorage.setItem(CURRENCY_STORAGE_KEY, resolvedCurrency);
-        }
-      } catch {
-        // ignore
-      }
+      persistLocaleToLocalStorage({
+        lang: nextLang,
+        countryCode: resolvedCountry,
+        currency: resolvedCurrency,
+        source: 'manual',
+      });
       // Persist language + country + active currency to Supabase Auth & profiles if logged in
       void saveUserLocalePreferencesToSupabase({
         lang: nextLang,
@@ -174,30 +216,23 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const syncLanguageFromUser = useCallback((user: User | null) => {
     if (!user) return;
-    try {
-      if (
-        typeof window !== 'undefined' &&
-        isValidLangCode(window.localStorage.getItem(LANG_STORAGE_KEY))
-      ) {
-        return;
-      }
-    } catch {
-      // ignore
-    }
+    // Always respect an existing manual localStorage selection
+    if (isManualLocalePreference()) return;
+    // If localStorage already holds an IP auto-detected preference and the Supabase profile
+    // does not have a saved preference yet, preserve the IP auto-detected language.
+    if (!user.hasSavedProfileLocale && hasSavedLocalLocalePreference()) return;
+
     const resolvedLang = isValidLangCode(user.preferredLanguage)
       ? user.preferredLanguage
       : getLangFromCountryCode(user.countryCode);
     if (resolvedLang && isValidLangCode(resolvedLang)) {
       const meta = getLangMeta(resolvedLang);
       setLang(resolvedLang);
-      try {
-        if (typeof window !== 'undefined') {
-          window.localStorage.setItem(LANG_STORAGE_KEY, resolvedLang);
-          window.localStorage.setItem(COUNTRY_STORAGE_KEY, user.countryCode || meta.countryCode);
-        }
-      } catch {
-        // ignore
-      }
+      persistLocaleToLocalStorage({
+        lang: resolvedLang,
+        countryCode: user.countryCode || meta.countryCode,
+        source: 'supabase',
+      });
     }
   }, []);
 

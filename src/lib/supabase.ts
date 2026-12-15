@@ -250,6 +250,7 @@ export async function fetchOrSyncSupabaseUserProfile(
     fallbackName?: string;
     fallbackCountryCode?: string;
     fallbackLanguage?: string;
+    fallbackCurrency?: CurrencyCode;
   },
 ): Promise<User> {
   const email = (authUser.email || '').trim().toLowerCase();
@@ -259,13 +260,35 @@ export async function fetchOrSyncSupabaseUserProfile(
     readStr(meta, ['nome', 'name', 'full_name']) ||
     (email ? email.split('@')[0] : 'Jogador');
 
+  let localSavedLang: string | null = null;
+  let localSavedCountry: string | null = null;
+  let localSavedCurrency: CurrencyCode | null = null;
+  if (typeof window !== 'undefined') {
+    try {
+      const l = window.localStorage.getItem('reis_da_dama_lang');
+      const c = window.localStorage.getItem('reis_da_dama_country');
+      const curr = window.localStorage.getItem('reis_da_dama_currency');
+      if (l && /^[a-z]{2}$/i.test(l.trim())) localSavedLang = l.trim().toLowerCase();
+      if (c && /^[a-z]{2}$/i.test(c.trim())) localSavedCountry = c.trim().toUpperCase();
+      if (curr && curr.trim().length === 3) localSavedCurrency = curr.trim().toUpperCase() as CurrencyCode;
+    } catch {
+      // ignore storage restriction
+    }
+  }
+
   const detectedLang = normalizeLanguageCode(
     options?.fallbackLanguage ||
       readStr(meta, ['language', 'preferred_language', 'lang']) ||
-      detectBrowserLanguageCode('pt'),
+      localSavedLang ||
+      detectBrowserLanguageCode('en'),
   );
+  const fallbackCountry =
+    options?.fallbackCountryCode || localSavedCountry || (detectedLang === 'pt' ? 'BR' : 'US');
+  const fallbackCurrency: CurrencyCode =
+    options?.fallbackCurrency || localSavedCurrency || (fallbackCountry === 'BR' ? 'BRL' : 'USD');
 
   let profileRow: Record<string, unknown> | null = null;
+  let hadSavedLocaleInSupabase = false;
 
   try {
     const { data: byId } = await supabase
@@ -276,13 +299,42 @@ export async function fetchOrSyncSupabaseUserProfile(
 
     if (byId && typeof byId === 'object') {
       profileRow = byId as Record<string, unknown>;
-      // On registration (or if profiles.language is still empty), persist the detected browser language
-      const existingProfileLang = readStr(profileRow, ['language']);
+      const existingProfileLang = readStr(profileRow, ['language', 'preferred_language', 'idioma', 'lang']);
+      const existingProfileCountry = readStr(profileRow, ['country_code', 'pais']);
+      const existingProfileCurrency = readStr(profileRow, ['currency', 'moeda']);
+      const existingMetaLang = readStr(meta, ['language', 'preferred_language', 'lang']);
+      const existingMetaCountry = readStr(meta, ['country_code']);
+      const existingMetaCurrency = readStr(meta, ['currency']);
+
+      hadSavedLocaleInSupabase = Boolean(
+        existingProfileLang ||
+          existingProfileCountry ||
+          existingProfileCurrency ||
+          existingMetaLang ||
+          existingMetaCountry ||
+          existingMetaCurrency,
+      );
+
+      // On registration (or if profiles has no saved language yet), persist the active/auto-detected locale
       if (options?.isRegister || !existingProfileLang) {
-        await supabase
+        const nextLang = existingProfileLang || detectedLang;
+        const nextCountry = existingProfileCountry || fallbackCountry;
+        const nextCurrency = (existingProfileCurrency as CurrencyCode | null) || fallbackCurrency;
+        const { error: syncErr } = await supabase
           .from('profiles')
-          .update({ language: existingProfileLang || detectedLang })
+          .update({
+            language: nextLang,
+            country_code: nextCountry,
+            currency: nextCurrency,
+          })
           .eq('id', authUser.id);
+
+        if (syncErr) {
+          await supabase
+            .from('profiles')
+            .update({ language: nextLang })
+            .eq('id', authUser.id);
+        }
       }
     } else if (options?.isRegister) {
       // Create minimal profile row via upsert(onConflict: 'id'); never set balance or role from client.
@@ -294,6 +346,8 @@ export async function fetchOrSyncSupabaseUserProfile(
             email,
             nome: fallbackName,
             language: detectedLang,
+            country_code: fallbackCountry,
+            currency: fallbackCurrency,
           },
           { onConflict: 'id', ignoreDuplicates: true },
         )
@@ -303,22 +357,46 @@ export async function fetchOrSyncSupabaseUserProfile(
       if (upserted && typeof upserted === 'object') {
         profileRow = upserted as Record<string, unknown>;
       } else if (upsertErr) {
-        const { data: minimalUpsert } = await supabase
+        const { data: langUpsert, error: langUpsertErr } = await supabase
           .from('profiles')
           .upsert(
             {
               id: authUser.id,
               email,
               nome: fallbackName,
+              language: detectedLang,
             },
             { onConflict: 'id', ignoreDuplicates: true },
           )
           .select('*')
           .maybeSingle();
-        if (minimalUpsert && typeof minimalUpsert === 'object') {
-          profileRow = minimalUpsert as Record<string, unknown>;
+
+        if (langUpsert && typeof langUpsert === 'object') {
+          profileRow = langUpsert as Record<string, unknown>;
+        } else if (langUpsertErr) {
+          const { data: minimalUpsert } = await supabase
+            .from('profiles')
+            .upsert(
+              {
+                id: authUser.id,
+                email,
+                nome: fallbackName,
+              },
+              { onConflict: 'id', ignoreDuplicates: true },
+            )
+            .select('*')
+            .maybeSingle();
+          if (minimalUpsert && typeof minimalUpsert === 'object') {
+            profileRow = minimalUpsert as Record<string, unknown>;
+          }
         }
       }
+    } else {
+      hadSavedLocaleInSupabase = Boolean(
+        readStr(meta, ['language', 'preferred_language', 'lang']) ||
+          readStr(meta, ['country_code']) ||
+          readStr(meta, ['currency']),
+      );
     }
   } catch {
     // If profiles table has strict RLS or is still syncing via DB trigger, still allow Auth login.
@@ -333,12 +411,11 @@ export async function fetchOrSyncSupabaseUserProfile(
   const countryCode =
     readStr(row, ['country_code', 'pais']) ||
     readStr(meta, ['country_code']) ||
-    options?.fallbackCountryCode ||
-    'BR';
+    fallbackCountry;
   const currency: CurrencyCode =
     (readStr(row, ['currency', 'moeda']) as CurrencyCode | null) ||
     (readStr(meta, ['currency']) as CurrencyCode | null) ||
-    (countryCode === 'BR' ? 'BRL' : 'USD');
+    fallbackCurrency;
 
   const preferredLanguage =
     readStr(row, ['language', 'preferred_language', 'idioma', 'lang']) ||
@@ -369,6 +446,7 @@ export async function fetchOrSyncSupabaseUserProfile(
     countryCode,
     currency,
     preferredLanguage: preferredLanguage as User['preferredLanguage'],
+    hasSavedProfileLocale: hadSavedLocaleInSupabase,
     balanceCents: Math.round(safeFichas * 100),
     withdrawBalanceCents: Math.round(safeDolar * 100),
     saldoFichas: safeFichas,

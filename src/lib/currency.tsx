@@ -15,48 +15,43 @@ import {
   isSupportedCurrencyCode,
   usdCentsToCurrencyCents,
 } from './format';
+import {
+  LOCALE_AUTO_EVENT,
+  getSavedLocalCountry,
+  getSavedLocalCurrency,
+  hasSavedLocalLocalePreference,
+  isManualLocalePreference,
+  persistLocaleToLocalStorage,
+  resolveInitialAutoLocaleOnce,
+  type LocaleSource,
+  type ResolvedLocale,
+} from './ipGeoLocale';
 import { supabase } from './supabase';
 import { getCountryForCurrency } from './translator';
 import type { CurrencyCode, User } from '../types';
 
-const CURRENCY_STORAGE_KEY = 'reis_da_dama_currency';
-const COUNTRY_STORAGE_KEY = 'reis_da_dama_country';
 const USD_RATES_CACHE_KEY = 'reis_da_dama_usd_rates_v1';
 const USD_RATES_CACHE_TTL_MS = 15 * 60 * 1000;
 const EXCHANGERATE_API_USD_URL = 'https://api.exchangerate-api.com/v4/latest/USD';
 
 function getSavedCurrency(): CurrencyCode | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const saved = window.localStorage.getItem(CURRENCY_STORAGE_KEY);
-    if (isSupportedCurrencyCode(saved)) return saved;
-  } catch {
-    // ignore storage restriction
-  }
-  return null;
+  return getSavedLocalCurrency();
 }
 
 function getSavedCountry(): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const saved = window.localStorage.getItem(COUNTRY_STORAGE_KEY);
-    if (saved && saved.trim().length >= 2) return saved.trim().toUpperCase();
-  } catch {
-    // ignore storage restriction
-  }
-  return null;
+  return getSavedLocalCountry();
 }
 
-function saveCurrencyPreference(currency: CurrencyCode, countryCode?: string): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(CURRENCY_STORAGE_KEY, currency);
-    if (countryCode) {
-      window.localStorage.setItem(COUNTRY_STORAGE_KEY, countryCode.toUpperCase());
-    }
-  } catch {
-    // ignore storage restriction
-  }
+function saveCurrencyPreference(
+  currency: CurrencyCode,
+  countryCode?: string,
+  source: LocaleSource = 'manual',
+): void {
+  persistLocaleToLocalStorage({
+    currency,
+    countryCode,
+    source,
+  });
 }
 
 function readCachedUsdRates(): Record<CurrencyCode, number> | null {
@@ -245,10 +240,16 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const [countryCode, setCountryCode] = useState<string>(
     initialSavedCountry ??
-      (initialSaved ? (initialSaved === 'BRL' ? 'BR' : initialHints.countryCode) : initialHints.countryCode),
+      (initialSaved
+        ? initialSaved === 'BRL'
+          ? 'BR'
+          : getCountryForCurrency(initialSaved)
+        : initialHints.isBrGuess
+          ? 'BR'
+          : 'US'),
   );
   const [currency, setCurrency] = useState<CurrencyCode>(
-    initialSaved ?? initialHints.currency,
+    initialSaved ?? (initialHints.isBrGuess ? 'BRL' : 'USD'),
   );
   const [usdRates, setUsdRates] = useState<Record<CurrencyCode, number>>(
     initialCachedRates ?? DEFAULT_USD_RATES,
@@ -260,9 +261,40 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       : DEFAULT_BRL_PER_USD,
   );
   const [supabaseRateLocked, setSupabaseRateLocked] = useState(false);
-  const [manualOverride, setManualOverride] = useState<boolean>(() =>
-    Boolean(initialSaved || initialSavedCountry),
-  );
+
+  // Non-blocking first-visit IP geolocation (ipwho.is -> ipapi.co fallback, 3s timeout)
+  // Priority: existing localStorage manual preference > logged-in Supabase profile > IP auto-detect
+  useEffect(() => {
+    let active = true;
+
+    const applyResolvedLocale = (resolved: ResolvedLocale | null) => {
+      if (!active || !resolved || isManualLocalePreference()) return;
+      setCountryCode(resolved.countryCode);
+      setCurrency(resolved.currency);
+    };
+
+    const handleLocaleAutoEvent = (event: Event) => {
+      const detail = (event as CustomEvent<ResolvedLocale>).detail;
+      applyResolvedLocale(detail ?? null);
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener(LOCALE_AUTO_EVENT, handleLocaleAutoEvent);
+    }
+
+    if (!hasSavedLocalLocalePreference()) {
+      void resolveInitialAutoLocaleOnce().then((resolved) => {
+        applyResolvedLocale(resolved);
+      });
+    }
+
+    return () => {
+      active = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(LOCALE_AUTO_EVENT, handleLocaleAutoEvent);
+      }
+    };
+  }, []);
 
   // Fetch real-time global FX rates from https://api.exchangerate-api.com/v4/latest/USD
   useEffect(() => {
@@ -308,14 +340,12 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (tz) qs.set('tz', tz);
     if (lang) qs.set('lang', lang);
 
-    // 1. Fetch server region + FX rate
+    // 1. Fetch server FX rate (do not override IP/user currency or country selection)
     fetch(`/api/region?${qs.toString()}`)
       .then((res) => (res.ok ? res.json() : null))
       .then(
         (
           data: {
-            countryCode?: string;
-            currency?: CurrencyCode;
             exchangeRateBrlPerUsd?: number;
           } | null,
         ) => {
@@ -327,24 +357,10 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           ) {
             setExchangeRate(data.exchangeRateBrlPerUsd);
           }
-          if (!manualOverride && !getSavedCurrency()) {
-            if (data.countryCode) {
-              setCountryCode(data.countryCode);
-              // Map IP country to its native global currency (e.g. AR -> ARS, MX -> MXN, DE -> EUR, GB -> GBP, BR -> BRL)
-              const inferredCurr = getCurrencyForCountryCode(data.countryCode);
-              if (inferredCurr !== 'USD' || data.countryCode === 'US' || data.countryCode === 'BR') {
-                setCurrency(inferredCurr);
-              } else if (isSupportedCurrencyCode(data.currency)) {
-                setCurrency(data.currency);
-              }
-            } else if (isSupportedCurrencyCode(data.currency)) {
-              setCurrency(data.currency);
-            }
-          }
         },
       )
       .catch(() => {
-        // Keep detected browser guess and fallback rate
+        // Keep fallback rate
       });
 
     // 2. Also read configurable base FX rate directly from Supabase `platform_settings` (id = 1)
@@ -387,44 +403,47 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       active = false;
       void supabase.removeChannel(channel);
     };
-  }, [manualOverride]);
+  }, []);
 
   const syncFromUser = useCallback((user: User | null) => {
     if (!user) return;
-    if (getSavedCurrency()) return;
+    // Always respect an existing manual localStorage selection
+    if (isManualLocalePreference()) return;
+    // If localStorage already holds an auto-detected IP choice and the Supabase profile
+    // has no saved locale yet, keep the IP-detected locale (it will be synced to Supabase).
+    if (!user.hasSavedProfileLocale && hasSavedLocalLocalePreference()) return;
+
     const nextCountry = user.countryCode || (user.currency === 'BRL' ? 'BR' : 'US');
     const nextCurrency: CurrencyCode = isSupportedCurrencyCode(user.currency)
       ? user.currency
       : getCurrencyForCountryCode(nextCountry);
     setCountryCode(nextCountry);
     setCurrency(nextCurrency);
-    saveCurrencyPreference(nextCurrency, nextCountry);
+    saveCurrencyPreference(nextCurrency, nextCountry, 'supabase');
   }, []);
 
   const setCurrencyPreference = useCallback((nextCurrency: CurrencyCode) => {
-    setManualOverride(true);
     setCurrency(nextCurrency);
     const nextCountry = getCountryForCurrency(nextCurrency);
     setCountryCode(nextCountry);
-    saveCurrencyPreference(nextCurrency, nextCountry);
+    saveCurrencyPreference(nextCurrency, nextCountry, 'manual');
   }, []);
 
   const setLocaleCurrency = useCallback((nextCountryCode: string, nextCurrency: CurrencyCode) => {
     const normalizedCountry =
       nextCountryCode.trim().toUpperCase() || (nextCurrency === 'BRL' ? 'BR' : 'US');
-    setManualOverride(true);
     setCountryCode(normalizedCountry);
     setCurrency(nextCurrency);
-    saveCurrencyPreference(nextCurrency, normalizedCountry);
+    saveCurrencyPreference(nextCurrency, normalizedCountry, 'manual');
   }, []);
 
   const setRegionPreference = useCallback(
     async (targetCountry: 'BR' | 'INTL', _token?: string | null): Promise<User | null> => {
       const nextCurrency: CurrencyCode = targetCountry === 'BR' ? 'BRL' : 'USD';
-      setManualOverride(true);
-      setCountryCode(targetCountry);
+      const normalizedCountry = targetCountry === 'BR' ? 'BR' : 'US';
+      setCountryCode(normalizedCountry);
       setCurrency(nextCurrency);
-      saveCurrencyPreference(nextCurrency, targetCountry);
+      saveCurrencyPreference(nextCurrency, normalizedCountry, 'manual');
       return null;
     },
     [],

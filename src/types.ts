@@ -92,6 +92,7 @@ export interface User {
   countryCode: string;
   currency: CurrencyCode;
   preferredLanguage?: LangCode;
+  hasSavedProfileLocale?: boolean;
   balanceCents: number;
   withdrawBalanceCents?: number;
   saldoFichas?: number;

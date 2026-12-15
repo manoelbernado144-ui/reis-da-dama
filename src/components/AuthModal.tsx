@@ -37,7 +37,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onClose,
   onSuccess,
 }) => {
-  const { currencySymbol, setLocaleCurrency } = useCurrency();
+  const {
+    currency,
+    countryCode: activeCurrencyCountry,
+    currencySymbol,
+    setLocaleCurrency,
+  } = useCurrency();
   const { lang, countryCode, currentOption, setLanguage, t } = useI18n();
   const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [name, setName] = useState('');
@@ -80,8 +85,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     const normalizedEmail = email.trim().toLowerCase();
     const cleanName = name.trim();
-    const activeCountry = countryCode || currentOption.countryCode || 'BR';
-    const activeCurrency = currentOption.defaultCurrency;
+    const activeCountry = (
+      activeCurrencyCountry ||
+      countryCode ||
+      currentOption.countryCode ||
+      'US'
+    ).toUpperCase();
+    const activeCurrency = currency || currentOption.defaultCurrency;
 
     setLoading(true);
     try {
@@ -104,7 +114,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         const mappedUser = await fetchOrSyncSupabaseUserProfile(data.user, {
           isRegister: false,
           fallbackCountryCode: activeCountry,
+          fallbackLanguage: lang,
+          fallbackCurrency: activeCurrency,
         });
+
+        // If this account had no saved locale in Supabase profiles yet, sync the active
+        // (auto-detected or selected) language, country, and currency to Supabase now.
+        if (!mappedUser.hasSavedProfileLocale) {
+          void saveUserLocalePreferencesToSupabase({
+            lang,
+            countryCode: activeCountry,
+            currency: activeCurrency,
+          });
+        }
 
         onSuccess(data.session.access_token, mappedUser, {
           access_token: data.session.access_token,
@@ -155,6 +177,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         fallbackName: cleanName,
         fallbackCountryCode: activeCountry,
         fallbackLanguage: signupLang,
+        fallbackCurrency: activeCurrency,
       });
 
       // Guarantee profiles.language, country_code, and currency are saved on Supabase
