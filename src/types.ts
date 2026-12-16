@@ -8,6 +8,7 @@ export type PlayMode =
   | 'damas_turcas'
   | 'ludo'
   | 'sinuca'
+  | 'battle_command'
   | 'velha'
   | 'xadrez'
   | 'corrida'
@@ -17,7 +18,7 @@ export type PlayMode =
   | 'truco'
   | 'ww2_fps';
 
-export type OnlineGameType = 'dama' | 'ludo' | 'sinuca' | 'velha' | 'xadrez' | 'corrida' | 'downhill' | 'domino' | 'truco';
+export type OnlineGameType = 'dama' | 'ludo' | 'sinuca' | 'battle_command' | 'velha' | 'xadrez' | 'corrida' | 'downhill' | 'domino' | 'truco';
 
 export const STAKE_OPTIONS_CENTS = [200, 500, 1000, 2000, 5000, 10000] as const;
 

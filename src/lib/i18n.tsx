@@ -82,6 +82,9 @@ export function formatGameNameByLang(
   if (gameType === 'ww2_fps') return dict['games.ww2_fps.short'] || TRANSLATIONS.en['games.ww2_fps.short'];
   if (gameType === 'ludo') return dict['games.ludo.short'] || TRANSLATIONS.en['games.ludo.short'];
   if (gameType === 'sinuca') return dict['games.sinuca.short'] || TRANSLATIONS.en['games.sinuca.short'];
+  if (gameType === 'battle_command') {
+    return dict['games.battle_command.short'] || TRANSLATIONS.en['games.battle_command.short'];
+  }
   if (gameType === 'damas_turcas') {
     return dict['games.damas_turcas.short'] || TRANSLATIONS.en['games.damas_turcas.short'];
   }

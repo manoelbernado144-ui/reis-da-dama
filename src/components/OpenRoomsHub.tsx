@@ -10,6 +10,10 @@ import {
 import { formatGameNameByLang, useI18n } from '../lib/i18n';
 import { fetchOpenLudoMatches, subscribeToOpenLudoMatches } from '../lib/ludoSupabase';
 import { fetchOpenSinucaMatches, subscribeToOpenSinucaMatches } from '../lib/sinucaSupabase';
+import {
+  fetchOpenBattleCommandMatches,
+  subscribeToOpenBattleCommandMatches,
+} from '../lib/battleCommandSupabase';
 import { entrarNaPartida } from '../lib/matchEntry';
 import {
   type OnlineGameType,
@@ -26,6 +30,7 @@ const F1_GP_COVER = '/src/assets/images/mode_f1_gp_1796468219175.jpg';
 const DAMAS_TURCAS_COVER = '/src/assets/images/card_damas_turcas_1796615654781.jpg';
 const LUDO_COVER = '/src/assets/images/card_ludo_gold_1797033203875.jpg';
 const SINUCA_COVER = '/assets/card_sinuca_gold.svg';
+const BATTLE_COMMAND_COVER = '/src/assets/images/battle_command_cover_1797386131255.jpg';
 
 interface OpenRoomsHubProps {
   user: User | null;
@@ -61,6 +66,7 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [ludoRooms, setLudoRooms] = useState<RoomSummary[]>([]);
   const [sinucaRooms, setSinucaRooms] = useState<RoomSummary[]>([]);
+  const [battleCommandRooms, setBattleCommandRooms] = useState<RoomSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [wsConnected, setWsConnected] = useState(false);
   const [selectedGame, setSelectedGame] = useState<OnlineGameType>('dama');
@@ -123,12 +129,35 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
     }
   };
 
+  const loadBattleCommandRooms = async () => {
+    try {
+      const { matches } = await fetchOpenBattleCommandMatches(false);
+      setBattleCommandRooms(
+        matches.map((m) => ({
+          id: m.id,
+          code: m.board_state.meta.roomCode,
+          gameType: 'battle_command',
+          hostUserId: m.player1_id,
+          hostName: m.board_state.meta.player1Name,
+          hostAvatarUrl: m.board_state.meta.player1AvatarUrl || null,
+          stakeCents: m.board_state.meta.stakeBrlCents,
+          maxPlayers: 2,
+          currentPlayers: 1,
+          createdAt: m.created_at,
+        })),
+      );
+    } catch {
+      // ignore transient error
+    }
+  };
+
   const loadRoomsHttp = async () => {
     try {
       const [res] = await Promise.all([
         fetch('/api/rooms/open', { cache: 'no-store' }),
         loadLudoRooms(),
         loadSinucaRooms(),
+        loadBattleCommandRooms(),
       ]);
       if (res.ok) {
         const data = (await res.json()) as { rooms?: RoomSummary[] };
@@ -151,6 +180,9 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
     const unsubSinuca = subscribeToOpenSinucaMatches(() => {
       void loadSinucaRooms();
     });
+    const unsubBattleCommand = subscribeToOpenBattleCommandMatches(() => {
+      void loadBattleCommandRooms();
+    });
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
     ws.onopen = () => {
@@ -172,13 +204,14 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
     return () => {
       unsubLudo();
       unsubSinuca();
+      unsubBattleCommand();
       ws.close();
     };
   }, []);
 
   const combinedRooms = useMemo(
-    () => [...sinucaRooms, ...ludoRooms, ...rooms],
-    [sinucaRooms, ludoRooms, rooms],
+    () => [...battleCommandRooms, ...sinucaRooms, ...ludoRooms, ...rooms],
+    [battleCommandRooms, sinucaRooms, ludoRooms, rooms],
   );
   const filteredRooms = combinedRooms.filter((r) =>
     gameFilter === 'all' ? true : r.gameType === gameFilter,
@@ -239,7 +272,7 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
     onJoinRoom(room);
   }
 
-  const gameOptions: OnlineGameType[] = ['sinuca', 'ludo', 'dama', 'velha', 'xadrez', 'corrida', 'downhill', 'domino', 'truco'];
+  const gameOptions: OnlineGameType[] = ['battle_command', 'sinuca', 'ludo', 'dama', 'velha', 'xadrez', 'corrida', 'downhill', 'domino', 'truco'];
 
   return (
     <section className="mx-auto max-w-6xl px-4 pt-8 pb-28 sm:px-6">
@@ -286,7 +319,7 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
             <span>{t('rooms.waitingTables', { count: filteredRooms.length })}</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {(['all', 'sinuca', 'ludo', 'dama', 'velha', 'xadrez', 'corrida', 'downhill', 'domino', 'truco'] as const).map((key) => (
+            {(['all', 'battle_command', 'sinuca', 'ludo', 'dama', 'velha', 'xadrez', 'corrida', 'downhill', 'domino', 'truco'] as const).map((key) => (
               <button
                 key={key}
                 type="button"
@@ -731,6 +764,41 @@ export const OpenRoomsHub: React.FC<OpenRoomsHubProps> = ({
                   className="mt-5 min-h-[44px] w-full rounded-lg bg-[#FACC15] px-5 py-2.5 text-sm font-extrabold text-black uppercase transition-colors hover:bg-[#EAB308] sm:w-auto sm:self-start"
                 >
                   {t('games.sinuca.cta')}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Card 6: Battle Command: War Cards 3D Isometric 1v1 */}
+          <div className="group overflow-hidden rounded-2xl border border-[#FACC15]/55 bg-[#0D0D0F] transition-colors hover:border-[#FACC15]">
+            <div className="grid grid-cols-1 md:grid-cols-12">
+              <div className="relative aspect-[16/10] w-full overflow-hidden bg-zinc-950 md:col-span-5 md:aspect-auto md:min-h-[210px]">
+                <img
+                  src={BATTLE_COMMAND_COVER}
+                  alt={t('games.battle_command.title')}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#0D0D0F] via-transparent to-transparent md:bg-gradient-to-r md:from-transparent md:to-[#0D0D0F]/80" />
+              </div>
+              <div className="flex flex-col justify-between p-5 md:col-span-7">
+                <div>
+                  <div className="text-xs font-extrabold tracking-wider text-[#FACC15] uppercase">
+                    {t('games.battle_command.hubBadge')}
+                  </div>
+                  <h3 className="font-display mt-1 text-2xl font-extrabold text-white uppercase">
+                    {t('games.battle_command.title')}
+                  </h3>
+                  <p className="mt-2 text-sm leading-relaxed text-zinc-300">
+                    {t('games.battle_command.desc')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenGameMode('battle_command')}
+                  className="mt-5 min-h-[44px] w-full rounded-lg bg-[#FACC15] px-5 py-2.5 text-sm font-extrabold text-black uppercase transition-colors hover:bg-[#EAB308] sm:w-auto sm:self-start"
+                >
+                  {t('games.battle_command.cta')}
                 </button>
               </div>
             </div>

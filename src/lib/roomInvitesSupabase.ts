@@ -50,6 +50,7 @@ const VALID_GAMES = new Set<OnlineGameType>([
   'dama',
   'ludo',
   'sinuca',
+  'battle_command',
   'xadrez',
   'velha',
   'corrida',

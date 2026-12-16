@@ -23,6 +23,7 @@ export type MatchEntryGameId =
   | 'damas_turcas'
   | 'ludo'
   | 'sinuca'
+  | 'battle_command'
   | 'velha'
   | 'xadrez'
   | 'corrida'

@@ -11,6 +11,7 @@ const DEFAULT_GAME_LABELS: Record<InviteGameKey, string> = {
   damas_turcas: 'Damas Turcas',
   ludo: 'Ludo 1x1',
   sinuca: 'Sinuca 8-Ball',
+  battle_command: 'Battle Command: War Cards',
   velha: 'Jogo da Velha',
   xadrez: 'Xadrez',
   f1: 'Fórmula 1',

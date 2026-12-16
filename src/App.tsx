@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { AdminPanelView } from './components/AdminPanelView';
 import { AuthModal } from './components/AuthModal';
+import { BattleCommandGame } from './components/BattleCommandGame';
 import { ChatView } from './components/ChatView';
 import { CorridaGame } from './components/CorridaGame';
 import { DamaGame } from './components/DamaGame';
@@ -160,6 +161,7 @@ const MODE_TRUCO_IMG = '/src/assets/images/mode_truco_table_1796307604458.jpg';
 const MODE_WW2_FPS_IMG = '/src/assets/images/ww2_fps_battlefield_cover_1796702735121.jpg';
 const MODE_LUDO_IMG = '/src/assets/images/card_ludo_gold_1797033203875.jpg';
 const MODE_SINUCA_IMG = '/assets/card_sinuca_gold.svg';
+const MODE_BATTLE_COMMAND_IMG = '/src/assets/images/battle_command_cover_1797386131255.jpg';
 const CREST_IMG = '/src/assets/images/crest_reis_dama_1795994181132.jpg';
 
 function isPathAdmin(): boolean {
@@ -343,6 +345,15 @@ const AppShell: React.FC<AppShellProps> = ({
     desc: string;
     cta: string;
   }> = [
+    {
+      key: 'battle_command',
+      imgKey: 'm16',
+      imgSrc: MODE_BATTLE_COMMAND_IMG,
+      badge: t('games.battle_command.badge', { minStake: minStakeLabel }),
+      title: t('games.battle_command.title'),
+      desc: t('games.battle_command.desc'),
+      cta: t('games.battle_command.cta'),
+    },
     {
       key: 'ww2_fps',
       imgKey: 'm13',
@@ -1234,6 +1245,44 @@ const AppShell: React.FC<AppShellProps> = ({
               />
             )}
 
+            {playMode === 'battle_command' && (
+              <BattleCommandGame
+                key="battle-command-1v1-multiplayer"
+                user={user}
+                token={token}
+                autoJoinCode={
+                  pendingRoomAction?.gameType === 'battle_command'
+                    ? (pendingRoomAction.joinCode ?? null)
+                    : null
+                }
+                autoCreateStakeCents={
+                  pendingRoomAction?.gameType === 'battle_command'
+                    ? (pendingRoomAction.createStakeCents ?? null)
+                    : null
+                }
+                onAutoActionConsumed={() => setPendingRoomAction(null)}
+                onBack={() => {
+                  setPendingRoomAction(null);
+                  setPlayMode('hub');
+                }}
+                onRequireLogin={requireLogin}
+                onRequireRules={() => openRules(true)}
+                onOpenWallet={() => openWallet('deposit')}
+                onBalanceChanged={(newBalanceCents) =>
+                  setUser((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          balanceCents: newBalanceCents,
+                          saldoFichas: Math.round(newBalanceCents / 100),
+                        }
+                      : prev,
+                  )
+                }
+                onRefreshUser={refreshUser}
+              />
+            )}
+
             {playMode === 'downhill' && (
               <DownhillGame
                 token={token}
@@ -1612,6 +1661,7 @@ function AppContent() {
         'damas_turcas',
         'ludo',
         'sinuca',
+        'battle_command',
         'velha',
         'xadrez',
         'corrida',
@@ -1625,6 +1675,7 @@ function AppContent() {
         'dama',
         'ludo',
         'sinuca',
+        'battle_command',
         'velha',
         'xadrez',
         'corrida',
