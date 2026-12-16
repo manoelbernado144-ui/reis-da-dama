@@ -44,6 +44,57 @@ class LudoAudioEngine {
     });
   }
 
+  public playDiceImpact() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Crisp wooden clack + subtle low table thud
+    const thud = ctx.createOscillator();
+    const thudGain = ctx.createGain();
+    thud.type = 'triangle';
+    thud.frequency.setValueAtTime(165, now);
+    thud.frequency.exponentialRampToValueAtTime(58, now + 0.075);
+    thudGain.gain.setValueAtTime(0.001, now);
+    thudGain.gain.linearRampToValueAtTime(0.16, now + 0.008);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+    thud.connect(thudGain);
+    thudGain.connect(ctx.destination);
+    thud.start(now);
+    thud.stop(now + 0.09);
+
+    const clack = ctx.createOscillator();
+    const clackGain = ctx.createGain();
+    clack.type = 'sine';
+    clack.frequency.setValueAtTime(640, now + 0.01);
+    clack.frequency.exponentialRampToValueAtTime(290, now + 0.045);
+    clackGain.gain.setValueAtTime(0.001, now + 0.01);
+    clackGain.gain.linearRampToValueAtTime(0.09, now + 0.016);
+    clackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.052);
+    clack.connect(clackGain);
+    clackGain.connect(ctx.destination);
+    clack.start(now + 0.01);
+    clack.stop(now + 0.058);
+  }
+
+  public playPawnHop(stepIdx = 0) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    const baseFreq = 320 + Math.min(6, stepIdx) * 32;
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.58, now + 0.042);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.085, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.048);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.052);
+  }
+
   public playMove() {
     const ctx = this.ensureContext();
     if (!ctx) return;

@@ -106,6 +106,178 @@
     );
 }
 
+/* ==================== EUROGAME LUDO TABLETOP & ANIMATIONS ==================== */
+.ludo-wood-table {
+  background-color: #21120a;
+  background-image:
+    radial-gradient(ellipse 90% 65% at 50% 35%, rgba(120, 72, 36, 0.24), transparent 72%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(16, 8, 4, 0.35) 0px,
+      rgba(16, 8, 4, 0.35) 2px,
+      transparent 2px,
+      transparent 38px
+    ),
+    repeating-linear-gradient(
+      3deg,
+      rgba(92, 52, 26, 0.22) 0px,
+      rgba(92, 52, 26, 0.22) 4px,
+      rgba(34, 17, 9, 0.28) 4px,
+      rgba(34, 17, 9, 0.28) 11px
+    ),
+    linear-gradient(180deg, #321b0f 0%, #24130a 52%, #190c06 100%);
+  box-shadow: inset 0 0 80px rgba(0, 0, 0, 0.72);
+}
+
+.ludo-playmat-surface {
+  background-color: #121418;
+  background-image:
+    radial-gradient(circle at 50% 42%, rgba(250, 204, 21, 0.055), transparent 64%),
+    radial-gradient(circle at 12% 88%, rgba(217, 119, 6, 0.05), transparent 45%),
+    radial-gradient(circle at 88% 12%, rgba(220, 38, 38, 0.05), transparent 45%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='98' viewBox='0 0 56 98'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.055' stroke-width='1'%3E%3Cpath d='M28 0L56 16.3V49L28 65.3L0 49V16.3Z'/%3E%3Cpath d='M28 16.3L42 24.5V40.8L28 49L14 40.8V24.5Z' stroke-opacity='0.04'/%3E%3Cpath d='M28 0V16.3M56 16.3L42 24.5M0 16.3L14 24.5M28 65.3V49M56 49L42 40.8M0 49L14 40.8' stroke-opacity='0.035'/%3E%3Cpath d='M28 65.3L56 81.6V98H0V81.6Z'/%3E%3C/g%3E%3C/svg%3E");
+  box-shadow:
+    0 24px 60px rgba(0, 0, 0, 0.85),
+    0 4px 14px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    inset 0 0 0 2px rgba(255, 255, 255, 0.03);
+}
+
+.ludo-cardboard-slab {
+  box-shadow:
+    0 5px 0 #3f3021,
+    0 8px 0 #261c13,
+    0 24px 48px rgba(0, 0, 0, 0.9),
+    0 10px 22px rgba(0, 0, 0, 0.72);
+}
+
+.ludo-player-mat {
+  background-color: #171614;
+  background-image:
+    linear-gradient(180deg, rgba(255, 245, 220, 0.045) 0%, rgba(0, 0, 0, 0.25) 100%),
+    repeating-linear-gradient(
+      45deg,
+      rgba(255, 255, 255, 0.014) 0px,
+      rgba(255, 255, 255, 0.014) 2px,
+      transparent 2px,
+      transparent 8px
+    );
+  box-shadow:
+    0 4px 0 #2b2319,
+    0 14px 32px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 236, 185, 0.14);
+}
+
+@keyframes ludoPawnHopArc {
+  0% {
+    transform: translateY(0) scale(1);
+  }
+  42% {
+    transform: translateY(-42%) scale(1.18);
+  }
+  78% {
+    transform: translateY(-6%) scale(0.96);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ludoPawnShadowHop {
+  0% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  42% {
+    transform: scale(0.62);
+    opacity: 0.34;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+}
+
+.animate-ludo-hop {
+  animation: ludoPawnHopArc 145ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-ludo-shadow-hop {
+  animation: ludoPawnShadowHop 145ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes ludoDieTumble {
+  0% {
+    transform: translateZ(-26px) rotateX(0deg) rotateY(0deg) rotateZ(0deg) scale(1);
+  }
+  25% {
+    transform: translateZ(-10px) translateY(-10px) rotateX(210deg) rotateY(150deg) rotateZ(45deg) scale(1.12);
+  }
+  55% {
+    transform: translateZ(-14px) translateY(-6px) rotateX(430deg) rotateY(340deg) rotateZ(120deg) scale(1.08);
+  }
+  80% {
+    transform: translateZ(-22px) translateY(2px) rotateX(620deg) rotateY(510deg) rotateZ(170deg) scale(0.95);
+  }
+  100% {
+    transform: translateZ(-26px) rotateX(720deg) rotateY(720deg) rotateZ(180deg) scale(1);
+  }
+}
+
+@keyframes ludoDieImpactRing {
+  0% {
+    transform: scale(0.55);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+@keyframes ludoDieSettleBounce {
+  0% {
+    transform: scale(1.14) translateY(-4px);
+  }
+  55% {
+    transform: scale(0.93) translateY(2px);
+  }
+  100% {
+    transform: scale(1) translateY(0);
+  }
+}
+
+.ludo-dice-scene {
+  perspective: 320px;
+}
+
+.ludo-dice-cube {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 340ms cubic-bezier(0.18, 0.89, 0.32, 1.18);
+}
+
+.ludo-dice-cube-rolling {
+  animation: ludoDieTumble 380ms linear infinite;
+}
+
+.ludo-dice-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  border-radius: 12px;
+}
+
+.animate-ludo-die-impact {
+  animation: ludoDieImpactRing 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-ludo-die-settle {
+  animation: ludoDieSettleBounce 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

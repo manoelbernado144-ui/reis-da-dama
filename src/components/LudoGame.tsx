@@ -34,11 +34,7 @@ import { useI18n } from '../lib/i18n';
 import { notifyRegisteredPlayersRoomCreated } from '../lib/inviteEmail';
 import { ludoAudio } from '../lib/ludoAudio';
 import {
-  LUDO_BASE_SLOTS,
-  LUDO_HOME_STRETCH,
-  LUDO_MAIN_TRACK,
   LUDO_MAX_TIMEOUTS_WO,
-  LUDO_STAR_TRACK_INDICES,
   LUDO_TURN_DURATION_SEC,
   type LudoCoord,
   type LudoGameState,
@@ -73,6 +69,9 @@ import {
 import { entrarNaPartida } from '../lib/matchEntry';
 import { countryCodeToFlag } from '../lib/turkishDraughtsI18n';
 import type { User } from '../types';
+import { LudoDice3D } from './LudoDice3D';
+import { LudoEuroBoard, type RenderedEuroPawn } from './LudoEuroBoard';
+import { LudoMobilePlayerStrip, LudoPlayerSideMat } from './LudoPlayerBoard';
 
 interface LudoGameProps {
   user: User | null;
@@ -89,75 +88,6 @@ interface LudoGameProps {
 }
 
 type LudoScreenPhase = 'lobby' | 'waiting' | 'playing';
-
-const PIP_LAYOUTS: Record<number, Array<[number, number]>> = {
-  1: [[50, 50]],
-  2: [
-    [28, 28],
-    [72, 72],
-  ],
-  3: [
-    [28, 28],
-    [50, 50],
-    [72, 72],
-  ],
-  4: [
-    [28, 28],
-    [72, 28],
-    [28, 72],
-    [72, 72],
-  ],
-  5: [
-    [28, 28],
-    [72, 28],
-    [50, 50],
-    [28, 72],
-    [72, 72],
-  ],
-  6: [
-    [28, 24],
-    [72, 24],
-    [28, 50],
-    [72, 50],
-    [28, 76],
-    [72, 76],
-  ],
-};
-
-const LudoDieFace: React.FC<{
-  value: number | null;
-  rolling: boolean;
-  accent: LudoSide;
-}> = ({ value, rolling, accent }) => {
-  const face = value && value >= 1 && value <= 6 ? value : 6;
-  const pips = PIP_LAYOUTS[face] || PIP_LAYOUTS[6];
-  const isGold = accent === 'gold';
-
-  return (
-    <div
-      className={`relative flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border-2 shadow-xl transition-transform duration-200 ${
-        rolling ? 'animate-spin scale-110' : 'scale-100'
-      } ${
-        isGold
-          ? 'border-[#FACC15] bg-gradient-to-br from-[#1D1A10] to-[#0A0A0D] shadow-[0_0_24px_rgba(250,204,21,0.28)]'
-          : 'border-red-500/80 bg-gradient-to-br from-[#231013] to-[#0A0A0D] shadow-[0_0_24px_rgba(239,68,68,0.28)]'
-      }`}
-    >
-      <svg viewBox="0 0 100 100" className="h-14 w-14">
-        {pips.map(([cx, cy], idx) => (
-          <circle
-            key={idx}
-            cx={cx}
-            cy={cy}
-            r={value ? 9.5 : 8}
-            fill={isGold ? '#FACC15' : '#F87171'}
-            opacity={value ? 1 : 0.35}
-          />
-        ))}
-      </svg>
-    </div>
-  );
-};
 
 export const LudoGame: React.FC<LudoGameProps> = ({
   user,
@@ -198,6 +128,16 @@ export const LudoGame: React.FC<LudoGameProps> = ({
 
   const [activeMatch, setActiveMatch] = useState<LudoMatchRow | null>(null);
   const [gameState, setGameState] = useState<LudoGameState>(createInitialLudoState);
+  const [displayPawns, setDisplayPawns] = useState<Record<LudoSide, [number, number, number, number]>>(
+    () => ({
+      gold: [-1, -1, -1, -1],
+      crimson: [-1, -1, -1, -1],
+    }),
+  );
+  const [hopTicks, setHopTicks] = useState<Record<LudoSide, [number, number, number, number]>>({
+    gold: [0, 0, 0, 0],
+    crimson: [0, 0, 0, 0],
+  });
   const [diceRolling, setDiceRolling] = useState(false);
   const [hoveredPawnIndex, setHoveredPawnIndex] = useState<number | null>(null);
   const [turnSecondsLeft, setTurnSecondsLeft] = useState<number>(LUDO_TURN_DURATION_SEC);
@@ -216,6 +156,11 @@ export const LudoGame: React.FC<LudoGameProps> = ({
   const timeoutLockRef = useRef<boolean>(false);
   const autoConsumedRef = useRef<boolean>(false);
   const turnDeadlineRef = useRef<number>(Date.now() + LUDO_TURN_DURATION_SEC * 1000);
+  const prevPawnsRef = useRef<Record<LudoSide, [number, number, number, number]>>({
+    gold: [-1, -1, -1, -1],
+    crimson: [-1, -1, -1, -1],
+  });
+  const hopTimersRef = useRef<number[]>([]);
 
   useEffect(() => {
     ludoAudio.setMuted(muted);
@@ -880,13 +825,130 @@ export const LudoGame: React.FC<LudoGameProps> = ({
     setPhase('playing');
   }
 
+  // Smooth step-by-step square hopping animation over authoritative gameState.pawns
+  useEffect(() => {
+    // Clear any leftover hop timers from a previous rapid move
+    for (const tid of hopTimersRef.current) {
+      window.clearTimeout(tid);
+    }
+    hopTimersRef.current = [];
+
+    const prev = prevPawnsRef.current;
+    const target = gameState.pawns;
+
+    // Detect if this is a full board reset (new match or lobby reload)
+    const allReset =
+      target.gold.every((v) => v === -1) && target.crimson.every((v) => v === -1);
+    if (allReset) {
+      prevPawnsRef.current = {
+        gold: [...target.gold],
+        crimson: [...target.crimson],
+      };
+      setDisplayPawns({
+        gold: [...target.gold],
+        crimson: [...target.crimson],
+      });
+      return;
+    }
+
+    let maxHopDelayMs = 0;
+    const immediateCaptures: Array<{ side: LudoSide; idx: number; val: number }> = [];
+
+    (['gold', 'crimson'] as const).forEach((side) => {
+      for (let idx = 0; idx < 4; idx++) {
+        const from = prev[side][idx];
+        const to = target[side][idx];
+        if (from === to) continue;
+
+        if (from >= 0 && to > from && to <= 56 && to - from <= 6) {
+          // Sequential tile-by-tile arc hops
+          const steps = to - from;
+          for (let s = 1; s <= steps; s++) {
+            const stepProgress = from + s;
+            const delay = (s - 1) * 115;
+            if (delay + 115 > maxHopDelayMs) maxHopDelayMs = delay + 115;
+            const tid = window.setTimeout(() => {
+              setDisplayPawns((curr) => {
+                const nextSide: [number, number, number, number] = [...curr[side]];
+                nextSide[idx] = stepProgress;
+                return { ...curr, [side]: nextSide };
+              });
+              setHopTicks((curr) => {
+                const nextTicks: [number, number, number, number] = [...curr[side]];
+                nextTicks[idx] += 1;
+                return { ...curr, [side]: nextTicks };
+              });
+              ludoAudio.playPawnHop(s - 1);
+            }, delay);
+            hopTimersRef.current.push(tid);
+          }
+        } else if (from === -1 && to === 0) {
+          // Release arc from city base to start station
+          const tid = window.setTimeout(() => {
+            setDisplayPawns((curr) => {
+              const nextSide: [number, number, number, number] = [...curr[side]];
+              nextSide[idx] = 0;
+              return { ...curr, [side]: nextSide };
+            });
+            setHopTicks((curr) => {
+              const nextTicks: [number, number, number, number] = [...curr[side]];
+              nextTicks[idx] += 1;
+              return { ...curr, [side]: nextTicks };
+            });
+            ludoAudio.playPawnHop(2);
+          }, 20);
+          hopTimersRef.current.push(tid);
+        } else if (from >= 0 && to === -1) {
+          // Captured pawn retreats to base right as attacker lands
+          immediateCaptures.push({ side, idx, val: -1 });
+        } else {
+          // Instant sync for remote state catch-up / reconnect
+          setDisplayPawns((curr) => {
+            const nextSide: [number, number, number, number] = [...curr[side]];
+            nextSide[idx] = to;
+            return { ...curr, [side]: nextSide };
+          });
+        }
+      }
+    });
+
+    if (immediateCaptures.length > 0) {
+      const capDelay = Math.max(40, maxHopDelayMs - 40);
+      const tid = window.setTimeout(() => {
+        setDisplayPawns((curr) => {
+          const next = {
+            gold: [...curr.gold] as [number, number, number, number],
+            crimson: [...curr.crimson] as [number, number, number, number],
+          };
+          for (const cap of immediateCaptures) {
+            next[cap.side][cap.idx] = cap.val;
+          }
+          return next;
+        });
+      }, capDelay);
+      hopTimersRef.current.push(tid);
+    }
+
+    prevPawnsRef.current = {
+      gold: [...target.gold],
+      crimson: [...target.crimson],
+    };
+
+    return () => {
+      for (const tid of hopTimersRef.current) {
+        window.clearTimeout(tid);
+      }
+      hopTimersRef.current = [];
+    };
+  }, [gameState.pawns]);
+
   function mapCoordForView(coord: LudoCoord): LudoCoord {
     if (!isBoardFlipped) return coord;
     return { row: 14 - coord.row, col: 14 - coord.col };
   }
 
   // Group all 8 pawns by visual coordinate so overlapping pawns receive clean micro-offsets
-  const renderedPawns = useMemo(() => {
+  const renderedPawns = useMemo<RenderedEuroPawn[]>(() => {
     const items: Array<{
       side: LudoSide;
       pawnIndex: number;
@@ -894,16 +956,25 @@ export const LudoGame: React.FC<LudoGameProps> = ({
       viewCoord: LudoCoord;
       cellKey: string;
       movable: boolean;
+      hopTick: number;
     }> = [];
 
     (['gold', 'crimson'] as const).forEach((side) => {
-      gameState.pawns[side].forEach((progress, pawnIndex) => {
+      displayPawns[side].forEach((progress, pawnIndex) => {
         const rawCoord = getPawnBoardCoord(side, pawnIndex, progress);
         const viewCoord = mapCoordForView(rawCoord);
         const cellKey = `${viewCoord.row.toFixed(2)},${viewCoord.col.toFixed(2)}`;
         const movable =
           side === mySide && isMyTurn && gameState.turnPhase === 'move' && movablePawnSet.has(pawnIndex);
-        items.push({ side, pawnIndex, progress, viewCoord, cellKey, movable });
+        items.push({
+          side,
+          pawnIndex,
+          progress,
+          viewCoord,
+          cellKey,
+          movable,
+          hopTick: hopTicks[side][pawnIndex],
+        });
       });
     });
 
@@ -933,15 +1004,7 @@ export const LudoGame: React.FC<LudoGameProps> = ({
       ],
     };
 
-    const output: Array<{
-      side: LudoSide;
-      pawnIndex: number;
-      progress: number;
-      xPct: number;
-      yPct: number;
-      movable: boolean;
-      scale: number;
-    }> = [];
+    const output: RenderedEuroPawn[] = [];
 
     for (const group of buckets.values()) {
       const count = group.length;
@@ -958,6 +1021,7 @@ export const LudoGame: React.FC<LudoGameProps> = ({
           yPct: (cy / 150) * 100,
           movable: item.movable,
           scale: count > 1 ? 0.82 : 1,
+          hopTick: item.hopTick,
         });
       });
     }
@@ -965,7 +1029,7 @@ export const LudoGame: React.FC<LudoGameProps> = ({
     // Render movable pawns on top so they are always easiest to tap
     output.sort((a, b) => Number(a.movable) - Number(b.movable));
     return output;
-  }, [gameState.pawns, gameState.turnPhase, isBoardFlipped, mySide, isMyTurn, movablePawnSet]);
+  }, [displayPawns, hopTicks, gameState.turnPhase, isBoardFlipped, mySide, isMyTurn, movablePawnSet]);
 
   const previewTargetView = useMemo(() => {
     if (!hoveredMove) return null;
@@ -988,6 +1052,10 @@ export const LudoGame: React.FC<LudoGameProps> = ({
   const player1Flag = isAiMatch
     ? countryCodeToFlag(countryCode || 'BR')
     : countryCodeToFlag(activeMatch?.board_state.meta.player1Country || 'BR');
+  const player1Avatar = isAiMatch
+    ? user?.avatarUrl ?? null
+    : activeMatch?.board_state.meta.player1AvatarUrl ??
+      (activeMatch?.player1_id === user?.id ? user?.avatarUrl ?? null : null);
 
   const player2Label = isAiMatch
     ? t('ludo.aiOpponent')
@@ -995,20 +1063,192 @@ export const LudoGame: React.FC<LudoGameProps> = ({
   const player2Flag = isAiMatch
     ? '🤖'
     : countryCodeToFlag(activeMatch?.board_state.meta.player2Country || 'US');
+  const player2Avatar = isAiMatch
+    ? null
+    : activeMatch?.board_state.meta.player2AvatarUrl ??
+      (activeMatch?.player2_id === user?.id ? user?.avatarUrl ?? null : null);
 
   const topPlayerSide: LudoSide = isBoardFlipped ? 'gold' : 'crimson';
   const bottomPlayerSide: LudoSide = isBoardFlipped ? 'crimson' : 'gold';
   const topPlayerName = topPlayerSide === 'gold' ? player1Label : player2Label;
   const topPlayerFlag = topPlayerSide === 'gold' ? player1Flag : player2Flag;
+  const topPlayerAvatar = topPlayerSide === 'gold' ? player1Avatar : player2Avatar;
   const bottomPlayerName = bottomPlayerSide === 'gold' ? player1Label : player2Label;
   const bottomPlayerFlag = bottomPlayerSide === 'gold' ? player1Flag : player2Flag;
+  const bottomPlayerAvatar = bottomPlayerSide === 'gold' ? player1Avatar : player2Avatar;
 
   const didIWin = Boolean(gameState.winner && gameState.winner === mySide);
+  const canRollNow = isMyTurn && gameState.turnPhase === 'roll' && !diceRolling && !gameState.winner;
+
+  const diceTrayControls = (
+    <div className="space-y-3">
+      <div className="flex items-center gap-3.5">
+        <LudoDice3D
+          value={gameState.diceValue}
+          rolling={diceRolling}
+          accent={gameState.currentTurn}
+          canRoll={canRollNow}
+          onRollClick={() => void handleRollDice()}
+          ariaLabel={t('ludo.rollDice')}
+        />
+
+        <div className="min-w-0 flex-1">
+          {isMyTurn && gameState.turnPhase === 'roll' ? (
+            <button
+              type="button"
+              disabled={diceRolling}
+              onClick={() => void handleRollDice()}
+              className="inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-b from-[#FDE047] to-[#CA8A04] px-4 text-sm font-extrabold text-black uppercase shadow-[0_4px_0_#713F12,0_10px_22px_rgba(250,204,21,0.28)] transition-transform hover:brightness-105 active:translate-y-0.5 disabled:opacity-60"
+            >
+              <Dices className="h-5 w-5 shrink-0" />
+              <span className="whitespace-nowrap">
+                {diceRolling ? t('ludo.rolling') : t('ludo.rollDice')}
+              </span>
+            </button>
+          ) : isMyTurn && gameState.turnPhase === 'move' ? (
+            <div className="rounded-xl border border-[#FACC15]/50 bg-[#1B160A]/90 px-3 py-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#FACC15]">
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  {t('ludo.choosePawn', { dice: gameState.diceValue ?? '-' })}
+                </span>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {legalMoves.map((m) => (
+                  <button
+                    key={m.pawnIndex}
+                    type="button"
+                    onMouseEnter={() => setHoveredPawnIndex(m.pawnIndex)}
+                    onMouseLeave={() => setHoveredPawnIndex(null)}
+                    onClick={() => void handleMovePawn(m.pawnIndex)}
+                    className="min-h-[38px] rounded-lg bg-[#FACC15] px-3 text-xs font-extrabold text-black shadow-[0_2px_0_#854D0E] transition-colors hover:bg-[#FEF08A]"
+                  >
+                    #{m.pawnIndex + 1}
+                    {m.willCapture
+                      ? ' ★'
+                      : m.willFinish
+                        ? ' ♛'
+                        : m.willReleaseFromBase
+                          ? ' ↑'
+                          : ''}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-white/10 bg-[#0D0C0A]/90 px-3.5 py-3 text-xs text-zinc-400">
+              {t('ludo.waitingTurnHint')}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {statusBanner && (
+        <div className="rounded-lg border border-[#D4AF37]/45 bg-[#241B0B]/85 px-3 py-2 text-xs font-bold text-[#FDE047]">
+          {statusBanner}
+        </div>
+      )}
+    </div>
+  );
+
+  const matchLedgerBlock = (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between text-xs text-zinc-400">
+        <span>{isAiMatch ? t('ludo.practiceModeLabel') : t('ludo.realMatchLabel')}</span>
+        {activeMatch && (
+          <span className="font-mono text-zinc-400">#{activeMatch.board_state.meta.roomCode}</span>
+        )}
+      </div>
+
+      {!isAiMatch && (
+        <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-white/8 bg-[#0E0D0B]/90 p-3">
+          <div>
+            <div className="text-[11px] text-zinc-400">{t('rooms.stepStake')}</div>
+            <div className="font-mono-num mt-0.5 text-sm font-extrabold text-white">
+              {activeStakeDual.primary}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-zinc-400">{t('stake.winnerPrize')}</div>
+            <div className="font-mono-num mt-0.5 text-sm font-extrabold text-[#FACC15]">
+              {activePrizeDual.primary}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="flex items-start gap-2 text-[11px] leading-relaxed text-zinc-400">
+        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+        <span>{t('ludo.antiStallNote')}</span>
+      </div>
+
+      {!gameState.winner && (
+        <button
+          type="button"
+          onClick={() => void handleResign()}
+          className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl border border-red-500/40 bg-red-950/40 px-4 text-xs font-bold text-red-200 uppercase transition-colors hover:bg-red-900/50"
+        >
+          <Flag className="h-3.5 w-3.5" />
+          <span>{t('game.abandon')}</span>
+        </button>
+      )}
+    </div>
+  );
+
+  const victoryOverlay = gameState.winner ? (
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/82 p-4 backdrop-blur-sm">
+      <div className="ludo-player-mat w-full max-w-sm rounded-2xl border-2 border-[#FACC15] p-6 text-center shadow-2xl">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-[#FACC15]/40 bg-[#FACC15]/15 text-[#FACC15]">
+          <Trophy className="h-8 w-8" />
+        </div>
+        <h2 className="font-display mt-3 text-3xl font-extrabold text-white uppercase">
+          {didIWin ? t('ludo.youWon') : t('ludo.youLost')}
+        </h2>
+        <p className="mt-1 text-xs text-zinc-300">
+          {gameState.winReason === 'timeout_wo'
+            ? t('ludo.winReasonWo')
+            : gameState.winReason === 'resign'
+              ? t('ludo.winReasonResign')
+              : t('ludo.winReasonAllHome')}
+        </p>
+
+        {payoutBanner && (
+          <div className="mt-3 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-300">
+            {payoutBanner}
+          </div>
+        )}
+
+        <div className="mt-5 flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveMatch(null);
+              setIsAiMatch(false);
+              setPayoutBanner(null);
+              setPhase('lobby');
+            }}
+            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#FACC15] px-4 text-xs font-extrabold text-black uppercase hover:bg-[#EAB308]"
+          >
+            <RotateCcw className="h-4 w-4" />
+            <span>{t('game.playAgain')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex min-h-[40px] w-full items-center justify-center rounded-xl border border-zinc-700 bg-zinc-950 px-4 text-xs font-bold text-zinc-300 hover:text-white"
+          >
+            {t('game.backToGames')}
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
 
   return (
-    <section className="mx-auto max-w-6xl px-4 pt-6 pb-28 sm:px-6">
+    <section className="ludo-wood-table min-h-[calc(100vh-64px)] w-full px-2.5 pt-3 pb-28 sm:px-5 sm:pt-5 lg:px-7">
+      <div className="ludo-playmat-surface mx-auto max-w-[1380px] rounded-[22px] border border-[#2D3139] p-3.5 sm:p-5 lg:p-6">
       {/* Top Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -1074,8 +1314,8 @@ export const LudoGame: React.FC<LudoGameProps> = ({
       {phase === 'lobby' && (
         <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Left: Create Online Room with Multi-Currency Stake */}
-          <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5 lg:col-span-7">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-4">
+          <div className="ludo-player-mat rounded-2xl border border-[#6E5636]/75 p-5 lg:col-span-7">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-4">
               <div>
                 <h2 className="font-display text-2xl font-extrabold text-[#FACC15] uppercase">
                   {t('game.createRoomTitle', { game: t('games.ludo.short') })}
@@ -1190,8 +1430,8 @@ export const LudoGame: React.FC<LudoGameProps> = ({
           </div>
 
           {/* Right: Open Supabase Ludo Rooms */}
-          <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5 lg:col-span-5">
-            <div className="flex items-center justify-between gap-2 border-b border-zinc-800 pb-3.5">
+          <div className="ludo-player-mat rounded-2xl border border-[#6E5636]/75 p-5 lg:col-span-5">
+            <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3.5">
               <div className="flex items-center gap-2">
                 <Users className="h-4 w-4 text-[#FACC15]" />
                 <h2 className="text-sm font-extrabold text-white uppercase">
@@ -1275,7 +1515,7 @@ export const LudoGame: React.FC<LudoGameProps> = ({
 
       {/* ==================== PHASE 2: WAITING ROOM ==================== */}
       {phase === 'waiting' && activeMatch && (
-        <div className="mx-auto mt-8 max-w-lg rounded-2xl border border-[#FACC15]/40 bg-[#0D0D0F] p-6 text-center">
+        <div className="ludo-player-mat mx-auto mt-8 max-w-lg rounded-2xl border-2 border-[#D4AF37]/60 p-6 text-center">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-[#FACC15]/40 bg-[#FACC15]/15 text-[#FACC15]">
             <Dices className="h-7 w-7" />
           </div>
@@ -1327,604 +1567,151 @@ export const LudoGame: React.FC<LudoGameProps> = ({
         </div>
       )}
 
-      {/* ==================== PHASE 3: LIVE 1v1 LUDO MATCH ==================== */}
+      {/* ==================== PHASE 3: LIVE 1v1 LUDO EUROGAME TABLETOP ==================== */}
       {phase === 'playing' && (
-        <div className="mt-5 grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
-          {/* Left / Center: Responsive 15x15 Black & Gold Ludo Board */}
-          <div className="flex flex-col items-center lg:col-span-7">
-            {/* Top Opponent Strip */}
-            <div className="mb-2.5 flex w-full max-w-[540px] items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-[#0D0D0F] px-3.5 py-2.5">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <span
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border text-sm font-extrabold ${
-                    topPlayerSide === 'gold'
-                      ? 'border-[#FACC15]/50 bg-[#FACC15]/15 text-[#FACC15]'
-                      : 'border-red-500/50 bg-red-500/15 text-red-300'
-                  }`}
-                >
-                  {topPlayerFlag}
-                </span>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-sm font-extrabold text-white">{topPlayerName}</span>
-                    {gameState.currentTurn === topPlayerSide && !gameState.winner && (
-                      <span className="text-[11px] font-extrabold text-[#FACC15]">
-                        · {t('ludo.playingNow')}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 text-[11px] text-zinc-400 tabular-nums">
-                    <span>
-                      {t('ludo.finishedCount', { count: finishedCounts[topPlayerSide] })}
-                    </span>
-                    <span className="text-zinc-600">·</span>
-                    <span>
-                      W.O. {gameState.consecutiveTimeouts[topPlayerSide]}/{LUDO_MAX_TIMEOUTS_WO}
-                    </span>
-                  </div>
-                </div>
-              </div>
+        <div className="mt-4 grid grid-cols-1 items-start gap-4 lg:mt-5 lg:grid-cols-[275px_minmax(0,1fr)_275px] lg:gap-5 xl:grid-cols-[305px_minmax(0,1fr)_305px]">
+          {/* DESKTOP LEFT SIDE BOARD: YOUR INDIVIDUAL PLAYER MAT + 3D DICE TRAY */}
+          <div className="hidden lg:block">
+            <LudoPlayerSideMat
+              side={bottomPlayerSide}
+              name={bottomPlayerName}
+              flag={bottomPlayerFlag}
+              avatarUrl={bottomPlayerAvatar}
+              isCurrentTurn={gameState.currentTurn === bottomPlayerSide && !gameState.winner}
+              isWinner={gameState.winner === bottomPlayerSide}
+              turnLabel={t('ludo.yourTurn')}
+              turnSecondsLeft={turnSecondsLeft}
+              timeLeftLabel={t('ludo.timeLeft', { seconds: turnSecondsLeft })}
+              pawnsProgress={gameState.pawns[bottomPlayerSide]}
+              finishedCount={finishedCounts[bottomPlayerSide]}
+              finishedCountLabel={t('ludo.finishedCount', {
+                count: finishedCounts[bottomPlayerSide],
+              })}
+              timeoutCount={gameState.consecutiveTimeouts[bottomPlayerSide]}
+              balanceLabel={user ? t('stake.yourBalance') : undefined}
+              balanceValue={user ? formatMoney(user.balanceCents) : undefined}
+              stakeLabel={!isAiMatch ? t('rooms.stepStake') : undefined}
+              stakeValue={!isAiMatch ? activeStakeDual.primary : undefined}
+            >
+              {diceTrayControls}
+            </LudoPlayerSideMat>
+          </div>
 
-              <div className="flex items-center gap-1.5">
-                {[0, 1, 2, 3].map((i) => (
-                  <span
-                    key={i}
-                    className={`h-3 w-3 rounded-full border ${
-                      i < finishedCounts[topPlayerSide]
-                        ? topPlayerSide === 'gold'
-                          ? 'border-[#FACC15] bg-[#FACC15]'
-                          : 'border-red-400 bg-red-500'
-                        : 'border-zinc-700 bg-zinc-900'
-                    }`}
-                  />
-                ))}
-              </div>
+          {/* CENTER FOCAL ANCHOR: ILLUSTRATED TOPOGRAPHIC EUROGAME MAP BOARD */}
+          <div className="flex flex-col items-center gap-2.5">
+            {/* Mobile Portrait Top Opponent Plaque */}
+            <div className="w-full flex justify-center lg:hidden">
+              <LudoMobilePlayerStrip
+                side={topPlayerSide}
+                name={topPlayerName}
+                flag={topPlayerFlag}
+                avatarUrl={topPlayerAvatar}
+                isCurrentTurn={gameState.currentTurn === topPlayerSide && !gameState.winner}
+                turnLabel={t('ludo.playingNow')}
+                turnSecondsLeft={turnSecondsLeft}
+                finishedCount={finishedCounts[topPlayerSide]}
+                finishedCountLabel={t('ludo.finishedCount', {
+                  count: finishedCounts[topPlayerSide],
+                })}
+                timeoutCount={gameState.consecutiveTimeouts[topPlayerSide]}
+              />
             </div>
 
-            {/* 15x15 Responsive Board Container */}
-            <div className="relative aspect-square w-full max-w-[540px] select-none overflow-hidden rounded-2xl border-2 border-[#FACC15]/45 bg-[#08080B] shadow-[0_20px_60px_rgba(0,0,0,0.85)]">
-              <svg
-                viewBox="0 0 150 150"
-                className="h-full w-full"
-                aria-label="Ludo 1x1 Board"
-              >
-                <defs>
-                  <linearGradient id="goldGrad" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0%" stopColor="#FEF08A" />
-                    <stop offset="55%" stopColor="#FACC15" />
-                    <stop offset="100%" stopColor="#CA8A04" />
-                  </linearGradient>
-                  <linearGradient id="crimsonGrad" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0%" stopColor="#FCA5A5" />
-                    <stop offset="50%" stopColor="#EF4444" />
-                    <stop offset="100%" stopColor="#991B1B" />
-                  </linearGradient>
-                </defs>
+            {/* Illustrated Physical Eurogame Board */}
+            <LudoEuroBoard
+              topPlayerSide={topPlayerSide}
+              bottomPlayerSide={bottomPlayerSide}
+              currentTurn={gameState.currentTurn}
+              isBoardFlipped={isBoardFlipped}
+              renderedPawns={renderedPawns}
+              previewTargetView={previewTargetView}
+              hoveredPawnIndex={hoveredPawnIndex}
+              onHoverPawn={setHoveredPawnIndex}
+              onSelectPawn={(idx) => void handleMovePawn(idx)}
+              overlay={victoryOverlay}
+            />
 
-                {/* Board base background */}
-                <rect x="0" y="0" width="150" height="150" fill="#0B0B0F" />
-
-                {/* Inactive Top-Left & Bottom-Right Yards */}
-                <rect x="0" y="0" width="60" height="60" fill="#0C0C10" stroke="#22222B" strokeWidth="0.6" />
-                <rect x="6" y="6" width="48" height="48" rx="4" fill="#101016" stroke="#1E1E27" strokeWidth="0.5" />
-                <line x1="14" y1="14" x2="46" y2="46" stroke="#1B1B24" strokeWidth="0.5" />
-                <line x1="46" y1="14" x2="14" y2="46" stroke="#1B1B24" strokeWidth="0.5" />
-
-                <rect x="90" y="90" width="60" height="60" fill="#0C0C10" stroke="#22222B" strokeWidth="0.6" />
-                <rect x="96" y="96" width="48" height="48" rx="4" fill="#101016" stroke="#1E1E27" strokeWidth="0.5" />
-                <line x1="104" y1="104" x2="136" y2="136" stroke="#1B1B24" strokeWidth="0.5" />
-                <line x1="136" y1="104" x2="104" y2="136" stroke="#1B1B24" strokeWidth="0.5" />
-
-                {/* Bottom-Left Active Yard (Always YOUR side!) */}
-                <rect
-                  x="0"
-                  y="90"
-                  width="60"
-                  height="60"
-                  fill={bottomPlayerSide === 'gold' ? '#1B1609' : '#210C10'}
-                  stroke={bottomPlayerSide === 'gold' ? '#FACC15' : '#EF4444'}
-                  strokeWidth="1.2"
-                />
-                <rect
-                  x="6"
-                  y="96"
-                  width="48"
-                  height="48"
-                  rx="5"
-                  fill="#0B0B0E"
-                  stroke={bottomPlayerSide === 'gold' ? '#FACC15' : '#EF4444'}
-                  strokeWidth="0.6"
-                  strokeOpacity="0.65"
-                />
-                {LUDO_BASE_SLOTS[bottomPlayerSide].map((rawSlot, idx) => {
-                  const s = mapCoordForView(rawSlot);
-                  return (
-                    <circle
-                      key={`bl-${idx}`}
-                      cx={s.col * 10 + 5}
-                      cy={s.row * 10 + 5}
-                      r="5.5"
-                      fill={bottomPlayerSide === 'gold' ? '#1A160B' : '#1E0D11'}
-                      stroke={bottomPlayerSide === 'gold' ? '#FACC15' : '#EF4444'}
-                      strokeWidth="0.7"
-                      strokeOpacity="0.7"
-                    />
-                  );
+            {/* Mobile Portrait Bottom Self Plaque */}
+            <div className="w-full flex justify-center lg:hidden">
+              <LudoMobilePlayerStrip
+                side={bottomPlayerSide}
+                name={bottomPlayerName}
+                flag={bottomPlayerFlag}
+                avatarUrl={bottomPlayerAvatar}
+                isCurrentTurn={gameState.currentTurn === bottomPlayerSide && !gameState.winner}
+                turnLabel={t('ludo.yourTurn')}
+                turnSecondsLeft={turnSecondsLeft}
+                finishedCount={finishedCounts[bottomPlayerSide]}
+                finishedCountLabel={t('ludo.finishedCount', {
+                  count: finishedCounts[bottomPlayerSide],
                 })}
+                timeoutCount={gameState.consecutiveTimeouts[bottomPlayerSide]}
+              />
+            </div>
 
-                {/* Top-Right Active Yard (Always OPPONENT side!) */}
-                <rect
-                  x="90"
-                  y="0"
-                  width="60"
-                  height="60"
-                  fill={topPlayerSide === 'gold' ? '#1B1609' : '#210C10'}
-                  stroke={topPlayerSide === 'gold' ? '#FACC15' : '#EF4444'}
-                  strokeWidth="1.2"
-                />
-                <rect
-                  x="96"
-                  y="6"
-                  width="48"
-                  height="48"
-                  rx="5"
-                  fill="#0B0B0E"
-                  stroke={topPlayerSide === 'gold' ? '#FACC15' : '#EF4444'}
-                  strokeWidth="0.6"
-                  strokeOpacity="0.65"
-                />
-                {LUDO_BASE_SLOTS[topPlayerSide].map((rawSlot, idx) => {
-                  const s = mapCoordForView(rawSlot);
-                  return (
-                    <circle
-                      key={`tr-${idx}`}
-                      cx={s.col * 10 + 5}
-                      cy={s.row * 10 + 5}
-                      r="5.5"
-                      fill={topPlayerSide === 'gold' ? '#1A160B' : '#1E0D11'}
-                      stroke={topPlayerSide === 'gold' ? '#FACC15' : '#EF4444'}
-                      strokeWidth="0.7"
-                      strokeOpacity="0.7"
-                    />
-                  );
-                })}
-
-                {/* 52 Perimeter Track Squares */}
-                {LUDO_MAIN_TRACK.map((rawCoord, trackIdx) => {
-                  const c = mapCoordForView(rawCoord);
-                  const isGoldStart = trackIdx === 0;
-                  const isCrimsonStart = trackIdx === 26;
-                  const isStar = LUDO_STAR_TRACK_INDICES.has(trackIdx);
-
-                  let fill = '#15151C';
-                  let stroke = '#2A2A35';
-                  if (isGoldStart) {
-                    fill = '#423309';
-                    stroke = '#FACC15';
-                  } else if (isCrimsonStart) {
-                    fill = '#451218';
-                    stroke = '#EF4444';
-                  } else if (isStar) {
-                    fill = '#1D1B14';
-                    stroke = '#715E24';
-                  }
-
-                  return (
-                    <g key={`track-${trackIdx}`}>
-                      <rect
-                        x={c.col * 10}
-                        y={c.row * 10}
-                        width="10"
-                        height="10"
-                        fill={fill}
-                        stroke={stroke}
-                        strokeWidth={isGoldStart || isCrimsonStart ? '0.85' : '0.45'}
-                      />
-                      {(isStar || isGoldStart || isCrimsonStart) && (
-                        <text
-                          x={c.col * 10 + 5}
-                          y={c.row * 10 + 6.6}
-                          textAnchor="middle"
-                          fontSize="5.2"
-                          fill={
-                            isGoldStart
-                              ? '#FACC15'
-                              : isCrimsonStart
-                                ? '#F87171'
-                                : '#D4AF37'
-                          }
-                          opacity="0.9"
-                        >
-                          ★
-                        </text>
-                      )}
-                    </g>
-                  );
-                })}
-
-                {/* Gold Home Stretch (5 squares) */}
-                {LUDO_HOME_STRETCH.gold.map((rawCoord, idx) => {
-                  const c = mapCoordForView(rawCoord);
-                  return (
-                    <rect
-                      key={`hg-${idx}`}
-                      x={c.col * 10}
-                      y={c.row * 10}
-                      width="10"
-                      height="10"
-                      fill="#3B2F0A"
-                      stroke="#FACC15"
-                      strokeWidth="0.55"
-                      strokeOpacity="0.85"
-                    />
-                  );
-                })}
-
-                {/* Crimson Home Stretch (5 squares) */}
-                {LUDO_HOME_STRETCH.crimson.map((rawCoord, idx) => {
-                  const c = mapCoordForView(rawCoord);
-                  return (
-                    <rect
-                      key={`hc-${idx}`}
-                      x={c.col * 10}
-                      y={c.row * 10}
-                      width="10"
-                      height="10"
-                      fill="#3F1218"
-                      stroke="#EF4444"
-                      strokeWidth="0.55"
-                      strokeOpacity="0.85"
-                    />
-                  );
-                })}
-
-                {/* Center Finish Sanctuary (3x3 triangles) */}
-                <g>
-                  {/* Top triangle */}
-                  <polygon
-                    points="60,60 90,60 75,75"
-                    fill={topPlayerSide === 'crimson' ? '#7F1D1D' : '#713F12'}
-                    stroke="#FACC15"
-                    strokeWidth="0.5"
-                  />
-                  {/* Bottom triangle */}
-                  <polygon
-                    points="60,90 90,90 75,75"
-                    fill={bottomPlayerSide === 'gold' ? '#854D0E' : '#7F1D1D'}
-                    stroke="#FACC15"
-                    strokeWidth="0.5"
-                  />
-                  {/* Left inactive triangle */}
-                  <polygon
-                    points="60,60 60,90 75,75"
-                    fill="#14141B"
-                    stroke="#2E2E3A"
-                    strokeWidth="0.5"
-                  />
-                  {/* Right inactive triangle */}
-                  <polygon
-                    points="90,60 90,90 75,75"
-                    fill="#14141B"
-                    stroke="#2E2E3A"
-                    strokeWidth="0.5"
-                  />
-                  <circle cx="75" cy="75" r="7" fill="#0B0B0E" stroke="#FACC15" strokeWidth="1" />
-                  <text
-                    x="75"
-                    y="77.2"
-                    textAnchor="middle"
-                    fontSize="7"
-                    fill="#FACC15"
-                    fontWeight="bold"
-                  >
-                    ♛
-                  </text>
-                </g>
-
-                {/* Destination Target Preview Ring */}
-                {previewTargetView && (
-                  <rect
-                    x={previewTargetView.col * 10 + 0.6}
-                    y={previewTargetView.row * 10 + 0.6}
-                    width="8.8"
-                    height="8.8"
-                    rx="1.8"
-                    fill="rgba(250,204,21,0.22)"
-                    stroke="#FACC15"
-                    strokeWidth="1.1"
-                  />
-                )}
-              </svg>
-
-              {/* Interactive Pawn Overlay Buttons (crisp touch targets + smooth transform transitions) */}
-              <div className="pointer-events-none absolute inset-0">
-                {renderedPawns.map((p) => {
-                  const isGold = p.side === 'gold';
-                  return (
-                    <button
-                      key={`${p.side}-${p.pawnIndex}`}
-                      type="button"
-                      disabled={!p.movable}
-                      onMouseEnter={() => p.movable && setHoveredPawnIndex(p.pawnIndex)}
-                      onMouseLeave={() => setHoveredPawnIndex(null)}
-                      onClick={() => void handleMovePawn(p.pawnIndex)}
-                      aria-label={`${p.side} pawn ${p.pawnIndex + 1}`}
-                      style={{
-                        left: `${p.xPct}%`,
-                        top: `${p.yPct}%`,
-                        transform: `translate(-50%, -50%) scale(${p.movable ? p.scale * 1.12 : p.scale})`,
-                      }}
-                      className={`absolute flex h-[6.8%] w-[6.8%] min-h-[24px] min-w-[24px] items-center justify-center rounded-full transition-all duration-200 ${
-                        p.movable
-                          ? 'pointer-events-auto z-20 cursor-pointer ring-3 ring-white shadow-[0_0_18px_rgba(250,204,21,0.95)] hover:scale-125'
-                          : 'pointer-events-none z-10'
+            {/* Mobile Portrait Tactile 3D Dice Tray & Match Ledger */}
+            <div className="w-full max-w-[min(94vw,600px)] space-y-3 lg:hidden">
+              <div className="ludo-player-mat rounded-2xl border border-[#6E5636]/75 p-4">
+                <div className="mb-3 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 font-extrabold text-white">
+                    <Crown
+                      className={`h-4 w-4 ${
+                        gameState.currentTurn === 'gold' ? 'text-[#FACC15]' : 'text-red-400'
                       }`}
-                    >
-                      {p.movable && (
-                        <span className="absolute -inset-1.5 animate-ping rounded-full bg-[#FACC15]/45" />
-                      )}
-                      <span
-                        className={`relative flex h-full w-full items-center justify-center rounded-full border-2 text-[10px] font-black shadow-md ${
-                          isGold
-                            ? 'border-[#FEF08A] bg-gradient-to-br from-[#FDE047] via-[#EAB308] to-[#854D0E] text-black'
-                            : 'border-red-200 bg-gradient-to-br from-[#F87171] via-[#DC2626] to-[#7F1D1D] text-white'
-                        }`}
-                      >
-                        {p.pawnIndex + 1}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Victory Overlay */}
-              {gameState.winner && (
-                <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/82 p-4 backdrop-blur-sm">
-                  <div className="w-full max-w-sm rounded-2xl border-2 border-[#FACC15] bg-[#0D0D0F] p-6 text-center shadow-2xl">
-                    <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FACC15]/15 text-[#FACC15]">
-                      <Trophy className="h-8 w-8" />
-                    </div>
-                    <h2 className="font-display mt-3 text-3xl font-extrabold text-white uppercase">
-                      {didIWin ? t('ludo.youWon') : t('ludo.youLost')}
-                    </h2>
-                    <p className="mt-1 text-xs text-zinc-300">
-                      {gameState.winReason === 'timeout_wo'
-                        ? t('ludo.winReasonWo')
-                        : gameState.winReason === 'resign'
-                          ? t('ludo.winReasonResign')
-                          : t('ludo.winReasonAllHome')}
-                    </p>
-
-                    {payoutBanner && (
-                      <div className="mt-3 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-300">
-                        {payoutBanner}
-                      </div>
-                    )}
-
-                    <div className="mt-5 flex flex-col gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveMatch(null);
-                          setIsAiMatch(false);
-                          setPayoutBanner(null);
-                          setPhase('lobby');
-                        }}
-                        className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#FACC15] px-4 text-xs font-extrabold text-black uppercase hover:bg-[#EAB308]"
-                      >
-                        <RotateCcw className="h-4 w-4" />
-                        <span>{t('game.playAgain')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onBack}
-                        className="inline-flex min-h-[40px] w-full items-center justify-center rounded-xl border border-zinc-700 bg-zinc-950 px-4 text-xs font-bold text-zinc-300 hover:text-white"
-                      >
-                        {t('game.backToGames')}
-                      </button>
-                    </div>
+                    />
+                    <span>{isMyTurn ? t('ludo.yourTurn') : t('ludo.opponentTurn')}</span>
                   </div>
-                </div>
-              )}
-            </div>
-
-            {/* Bottom Self Strip */}
-            <div className="mt-2.5 flex w-full max-w-[540px] items-center justify-between gap-2 rounded-xl border border-[#FACC15]/35 bg-[#0D0D0F] px-3.5 py-2.5">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <span
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border text-sm font-extrabold ${
-                    bottomPlayerSide === 'gold'
-                      ? 'border-[#FACC15]/60 bg-[#FACC15]/20 text-[#FACC15]'
-                      : 'border-red-500/60 bg-red-500/20 text-red-300'
-                  }`}
-                >
-                  {bottomPlayerFlag}
-                </span>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-sm font-extrabold text-white">{bottomPlayerName}</span>
-                    {isMyTurn && (
-                      <span className="text-[11px] font-extrabold text-[#FACC15]">
-                        · {t('ludo.yourTurn')}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 text-[11px] text-zinc-400 tabular-nums">
-                    <span>
-                      {t('ludo.finishedCount', { count: finishedCounts[bottomPlayerSide] })}
-                    </span>
-                    <span className="text-zinc-600">·</span>
-                    <span>
-                      W.O. {gameState.consecutiveTimeouts[bottomPlayerSide]}/{LUDO_MAX_TIMEOUTS_WO}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                {[0, 1, 2, 3].map((i) => (
-                  <span
-                    key={i}
-                    className={`h-3 w-3 rounded-full border ${
-                      i < finishedCounts[bottomPlayerSide]
-                        ? bottomPlayerSide === 'gold'
-                          ? 'border-[#FACC15] bg-[#FACC15]'
-                          : 'border-red-400 bg-red-500'
-                        : 'border-zinc-700 bg-zinc-900'
+                  <div
+                    className={`font-mono-num inline-flex items-center gap-1 font-extrabold tabular-nums ${
+                      turnSecondsLeft <= 5 ? 'text-red-400' : 'text-[#FACC15]'
                     }`}
+                  >
+                    <Clock className="h-3.5 w-3.5" />
+                    <span>{t('ludo.timeLeft', { seconds: turnSecondsLeft })}</span>
+                  </div>
+                </div>
+                <div className="mb-3.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                  <div
+                    className={`h-full transition-[width] duration-300 ease-linear ${
+                      turnSecondsLeft <= 5 ? 'bg-red-500' : 'bg-[#FACC15]'
+                    }`}
+                    style={{
+                      width: `${Math.max(0, Math.min(100, (turnSecondsLeft / LUDO_TURN_DURATION_SEC) * 100))}%`,
+                    }}
                   />
-                ))}
+                </div>
+                {diceTrayControls}
+              </div>
+
+              <div className="ludo-player-mat rounded-2xl border border-white/10 p-4">
+                {matchLedgerBlock}
               </div>
             </div>
           </div>
 
-          {/* Right Side Panel: Animated Dice, 15s Countdown, Quick Pawn Actions, Match Info */}
-          <div className="space-y-4 lg:col-span-5">
-            {/* Turn & Dice Control Card */}
-            <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5">
-              {/* Turn Header & 15s Timer */}
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Crown
-                    className={`h-4 w-4 ${
-                      gameState.currentTurn === 'gold' ? 'text-[#FACC15]' : 'text-red-400'
-                    }`}
-                  />
-                  <span className="text-sm font-extrabold text-white uppercase">
-                    {isMyTurn ? t('ludo.yourTurn') : t('ludo.opponentTurn')}
-                  </span>
-                </div>
-
-                <div
-                  className={`font-mono-num inline-flex items-center gap-1.5 text-sm font-extrabold tabular-nums ${
-                    turnSecondsLeft <= 5 ? 'text-red-400' : 'text-[#FACC15]'
-                  }`}
-                >
-                  <Clock className="h-4 w-4" />
-                  <span>
-                    {t('ludo.timeLeft', { seconds: turnSecondsLeft })}
-                  </span>
-                </div>
-              </div>
-
-              {/* Smooth Countdown Bar */}
-              <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-900">
-                <div
-                  className={`h-full transition-[width] duration-300 ease-linear ${
-                    turnSecondsLeft <= 5 ? 'bg-red-500' : 'bg-[#FACC15]'
-                  }`}
-                  style={{
-                    width: `${Math.max(0, Math.min(100, (turnSecondsLeft / LUDO_TURN_DURATION_SEC) * 100))}%`,
-                  }}
-                />
-              </div>
-
-              {/* Die + Roll Button */}
-              <div className="mt-5 flex items-center gap-4">
-                <LudoDieFace
-                  value={gameState.diceValue}
-                  rolling={diceRolling}
-                  accent={gameState.currentTurn}
-                />
-
-                <div className="min-w-0 flex-1">
-                  {isMyTurn && gameState.turnPhase === 'roll' ? (
-                    <button
-                      type="button"
-                      disabled={diceRolling}
-                      onClick={() => void handleRollDice()}
-                      className="inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#FACC15] px-4 text-sm font-extrabold text-black uppercase shadow-[0_0_24px_rgba(250,204,21,0.28)] transition-colors hover:bg-[#EAB308] disabled:opacity-60"
-                    >
-                      <Dices className="h-5 w-5" />
-                      <span>{diceRolling ? t('ludo.rolling') : t('ludo.rollDice')}</span>
-                    </button>
-                  ) : isMyTurn && gameState.turnPhase === 'move' ? (
-                    <div className="rounded-xl border border-[#FACC15]/45 bg-[#FACC15]/10 px-3.5 py-3">
-                      <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#FACC15] uppercase">
-                        <Sparkles className="h-3.5 w-3.5" />
-                        <span>{t('ludo.choosePawn', { dice: gameState.diceValue ?? '-' })}</span>
-                      </div>
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        {legalMoves.map((m) => (
-                          <button
-                            key={m.pawnIndex}
-                            type="button"
-                            onMouseEnter={() => setHoveredPawnIndex(m.pawnIndex)}
-                            onMouseLeave={() => setHoveredPawnIndex(null)}
-                            onClick={() => void handleMovePawn(m.pawnIndex)}
-                            className="min-h-[36px] rounded-lg bg-[#FACC15] px-3 text-xs font-extrabold text-black uppercase hover:bg-[#EAB308]"
-                          >
-                            #{m.pawnIndex + 1}
-                            {m.willCapture
-                              ? ' ★'
-                              : m.willFinish
-                                ? ' ♛'
-                                : m.willReleaseFromBase
-                                  ? ' ↑'
-                                  : ''}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-3 text-xs text-zinc-400">
-                      {t('ludo.waitingTurnHint')}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {statusBanner && (
-                <div className="mt-3.5 rounded-lg border border-[#FACC15]/35 bg-[#FACC15]/10 px-3 py-2 text-xs font-bold text-[#FACC15]">
-                  {statusBanner}
-                </div>
-              )}
-            </div>
-
-            {/* Room Pot & Anti-Stall Info Card */}
-            <div className="rounded-2xl border border-zinc-800 bg-[#0D0D0F] p-5">
-              <div className="flex items-center justify-between text-xs text-zinc-400">
-                <span>{isAiMatch ? t('ludo.practiceModeLabel') : t('ludo.realMatchLabel')}</span>
-                {activeMatch && (
-                  <span className="font-mono text-zinc-500">
-                    #{activeMatch.board_state.meta.roomCode}
-                  </span>
-                )}
-              </div>
-
-              {!isAiMatch && (
-                <div className="mt-3 grid grid-cols-2 gap-3 border-t border-zinc-800 pt-3">
-                  <div>
-                    <div className="text-[11px] text-zinc-500">{t('rooms.stepStake')}</div>
-                    <div className="font-mono-num mt-0.5 text-base font-extrabold text-white">
-                      {activeStakeDual.primary}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-zinc-500">{t('stake.winnerPrize')}</div>
-                    <div className="font-mono-num mt-0.5 text-base font-extrabold text-[#FACC15]">
-                      {activePrizeDual.primary}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div className="mt-3 flex items-start gap-2 border-t border-zinc-800 pt-3 text-[11px] leading-relaxed text-zinc-400">
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                <span>{t('ludo.antiStallNote')}</span>
-              </div>
-
-              {!gameState.winner && (
-                <button
-                  type="button"
-                  onClick={() => void handleResign()}
-                  className="mt-4 inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-red-500/35 bg-red-500/10 px-4 text-xs font-bold text-red-300 uppercase transition-colors hover:bg-red-500/20"
-                >
-                  <Flag className="h-3.5 w-3.5" />
-                  <span>{t('game.abandon')}</span>
-                </button>
-              )}
-            </div>
+          {/* DESKTOP RIGHT SIDE BOARD: OPPONENT INDIVIDUAL PLAYER MAT + MATCH TREASURY */}
+          <div className="hidden lg:block">
+            <LudoPlayerSideMat
+              side={topPlayerSide}
+              name={topPlayerName}
+              flag={topPlayerFlag}
+              avatarUrl={topPlayerAvatar}
+              isCurrentTurn={gameState.currentTurn === topPlayerSide && !gameState.winner}
+              isWinner={gameState.winner === topPlayerSide}
+              turnLabel={t('ludo.playingNow')}
+              turnSecondsLeft={turnSecondsLeft}
+              timeLeftLabel={t('ludo.timeLeft', { seconds: turnSecondsLeft })}
+              pawnsProgress={gameState.pawns[topPlayerSide]}
+              finishedCount={finishedCounts[topPlayerSide]}
+              finishedCountLabel={t('ludo.finishedCount', {
+                count: finishedCounts[topPlayerSide],
+              })}
+              timeoutCount={gameState.consecutiveTimeouts[topPlayerSide]}
+              stakeLabel={!isAiMatch ? t('stake.winnerPrize') : undefined}
+              stakeValue={!isAiMatch ? activePrizeDual.primary : undefined}
+            >
+              {matchLedgerBlock}
+            </LudoPlayerSideMat>
           </div>
         </div>
       )}
@@ -1932,8 +1719,8 @@ export const LudoGame: React.FC<LudoGameProps> = ({
       {/* Rules Modal */}
       {rulesOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-[#FACC15]/50 bg-[#0D0D0F] p-5 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+          <div className="ludo-player-mat w-full max-w-md rounded-2xl border border-[#FACC15]/50 p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 className="font-display text-xl font-extrabold text-[#FACC15] uppercase">
                 {t('ludo.rulesTitle')}
               </h3>
@@ -1963,6 +1750,7 @@ export const LudoGame: React.FC<LudoGameProps> = ({
           </div>
         </div>
       )}
+      </div>
     </section>
   );
 };
