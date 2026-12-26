@@ -30,6 +30,7 @@ import { IncomingInviteAlert } from './components/IncomingInviteAlert';
 import { InviteModal } from './components/InviteModal';
 import { LanguageSettingsModal } from './components/LanguageSettingsModal';
 import { LudoGame } from './components/LudoGame';
+import { MaintenanceScreen } from './components/MaintenanceScreen';
 import { MyInvitesView } from './components/MyInvitesView';
 import { OnlinePlayersBar } from './components/OnlinePlayersBar';
 import { OpenRoomsHub } from './components/OpenRoomsHub';
@@ -52,6 +53,7 @@ import { playPaymentApprovedSound } from './lib/audio';
 import { CurrencyProvider, useCurrency } from './lib/currency';
 import { signOutFirebase, subscribeUserFirestoreBalance } from './lib/firebase';
 import { I18nProvider, formatGameNameByLang, getDateLocaleForLang, useI18n } from './lib/i18n';
+import { SITE_MAINTENANCE_MODE } from './lib/maintenanceMode';
 import { SocialProvider, useSocial } from './lib/socialContext';
 import {
   formatBrlFromCents,
@@ -1629,6 +1631,9 @@ function AppContent() {
     const onPopState = () => {
       const adminNow = isPathAdmin();
       setIsAdminRoute(adminNow);
+      if (SITE_MAINTENANCE_MODE && !adminNow) {
+        return;
+      }
       if (!adminNow && !isAuthenticated && !authChecking) {
         const keepSearch =
           window.location.search.includes('convite=') || window.location.search.includes('play=');
@@ -1645,6 +1650,7 @@ function AppContent() {
   // Redirect any unauthenticated direct route access (/jogar, /perfil, /lobby, etc.) to /login
   useEffect(() => {
     if (typeof window === 'undefined' || isAdminRoute || authChecking) return;
+    if (SITE_MAINTENANCE_MODE) return;
     if (!isAuthenticated) {
       const keepSearch =
         window.location.search.includes('convite=') || window.location.search.includes('play=');
@@ -1861,8 +1867,12 @@ function AppContent() {
 
   // Validate / restore active Supabase Auth session on boot and whenever token changes
   useEffect(() => {
+    if (SITE_MAINTENANCE_MODE && !isAdminRoute) {
+      setAuthChecking(false);
+      return;
+    }
     void refreshUser();
-  }, [token, refreshUser]);
+  }, [token, refreshUser, isAdminRoute]);
 
   function handleAuthSuccess(newToken: string, loggedUser: User, newSession?: SupabaseAuthSession) {
     setBanNotice(null);
@@ -1913,6 +1923,7 @@ function AppContent() {
 
   // Keep user's displayed balance synced with live Firestore updates without overwriting Supabase ADM edits
   useEffect(() => {
+    if (SITE_MAINTENANCE_MODE && !isAdminRoute) return;
     if (!token || !user?.id) return;
     let lastSeenFirestoreCents: number | null = null;
     const unsub = subscribeUserFirestoreBalance((firestoreBalanceCents) => {
@@ -1987,6 +1998,7 @@ function AppContent() {
   //    e fecha o modal de Pix com aviso de pagamento aprovado quando saldo subir via webhook.
   // 2) Escuta `pagamentos` como redundância instantânea.
   useEffect(() => {
+    if (SITE_MAINTENANCE_MODE && !isAdminRoute) return;
     if (!token || !user?.id || !liveSupabase) return;
     const myUserId = user.id;
     const myEmailLower = (user.email || '').trim().toLowerCase();
@@ -2214,6 +2226,11 @@ function AppContent() {
   // Hidden /adm & /admin route — isolated from player site (has its own ADM Login Gate)
   if (isAdminRoute) {
     return <AdminPanelView playerUser={user} onBackHome={exitAdminRouteToHome} />;
+  }
+
+  // Global maintenance/lockdown gate: blocks home, login, registration, deposits, and all game routes
+  if (SITE_MAINTENANCE_MODE) {
+    return <MaintenanceScreen />;
   }
 
   // Enquanto valida a sessão armazenada, nunca exibe Lobby, Jogos, Carteira nem Menus internos

@@ -49,6 +49,10 @@ import {
 } from './src/lib/trucoEngine.ts';
 import { containsProfanity } from './src/lib/profanity.ts';
 import {
+  SITE_MAINTENANCE_MESSAGE,
+  SITE_MAINTENANCE_MODE,
+} from './src/lib/maintenanceMode.ts';
+import {
   type SupabaseProfileRecord,
   approveSupabasePaymentAndCreditFichas,
   checkSupabaseTablesStatus,
@@ -4018,6 +4022,26 @@ function verifySensitiveAdminPassword(
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '5mb' }));
+
+  // Global maintenance/lockdown middleware: blocks player auth, signup, deposits, withdrawals,
+  // match entry, rooms, chat, and invites while preserving /api/admin/* for the /adm dashboard.
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (!SITE_MAINTENANCE_MODE) return next();
+    const p = req.path || '';
+    if (
+      p === '/admin' ||
+      p.startsWith('/admin/') ||
+      p === '/supabase/public-config' ||
+      p === '/region'
+    ) {
+      return next();
+    }
+    return res.status(503).json({
+      ok: false,
+      maintenance: true,
+      error: SITE_MAINTENANCE_MESSAGE,
+    });
+  });
 
   // Region & Currency Detection (BR -> R$, Outside BR -> $ USD)
   app.get('/api/region', (req: Request, res: Response) => {
@@ -8310,6 +8334,14 @@ async function startServer() {
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (ws: WebSocket) => {
+    if (SITE_MAINTENANCE_MODE) {
+      try {
+        ws.close(1013, SITE_MAINTENANCE_MESSAGE.slice(0, 120));
+      } catch {
+        ws.terminate();
+      }
+      return;
+    }
     allSockets.add(ws);
     let attachedRoomId: string | null = null;
     let attachedSlot: TrucoSlot | null = null;

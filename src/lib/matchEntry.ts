@@ -17,6 +17,7 @@ import {
   extractRpcPayloadError,
   parseRpcBalanceCents,
 } from './supabase';
+import { SITE_MAINTENANCE_MESSAGE, SITE_MAINTENANCE_MODE } from './maintenanceMode';
 
 export type MatchEntryGameId =
   | 'dama'
@@ -222,6 +223,18 @@ async function logMatchEntryHistory(params: {
 export async function entrarNaPartida(
   params: EntrarNaPartidaParams,
 ): Promise<EntrarNaPartidaResult> {
+  if (SITE_MAINTENANCE_MODE) {
+    return {
+      ok: false,
+      reason: 'rpc_error',
+      error: SITE_MAINTENANCE_MESSAGE,
+      chargedBrlCents: 0,
+      chargedBrlAmount: 0,
+      displayCents: 0,
+      displayLabel: '',
+      newBalanceCents: params.user?.balanceCents ?? null,
+    };
+  }
   const action = params.action ?? 'create';
   const fee = calculateMatchEntryFee({
     currency: params.currency,
